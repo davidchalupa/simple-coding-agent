@@ -282,7 +282,7 @@ def main(state, execution_state):
                         if turn_status == TurnStatus.END_TURN:
                             break
 
-                        turn_status = handle_unapplied_code_change(response_content, state, agent_flags)
+                        turn_status = handle_unapplied_code_change(response_content, state, agent_flags, active_model_key)
                         if turn_status == TurnStatus.TRY_AGAIN:
                             continue
                         if turn_status == TurnStatus.END_TURN:

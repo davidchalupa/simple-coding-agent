@@ -429,21 +429,37 @@ NO_APPLY_REQUESTED_PATTERNS = re.compile(
     re.IGNORECASE,
 )
 
-def looks_like_unapplied_code_change(response_content, last_user_message="", min_lines=5):
-    """
-    Detects a fenced code block that looks like a proposed edit (not a trivial
-    illustrative snippet) in a response that produced NO tool call — but only when
-    the user's own request didn't explicitly ask to just see the code.
-    """
-    # 1. Check if user explicitly asked *not* to apply
+def _recent_tool_lines(messages, max_msgs=6):
+    lines = set()
+    if not messages:
+        return lines
+    count = 0
+    for msg in reversed(messages):
+        if count >= max_msgs:
+            break
+        count += 1
+        content = msg.get("content", "")
+        if isinstance(content, str) and content.startswith("Tool Execution Result:"):
+            lines.update(line.strip() for line in content.splitlines() if len(line.strip()) >= 4)
+    return lines
+
+
+def looks_like_unapplied_code_change(response_content, last_user_message="", min_lines=5, messages=None):
     if NO_APPLY_REQUESTED_PATTERNS.search(last_user_message):
         return False
 
-    # 2. Look for code blocks that meet the minimum line threshold
+    tool_lines = _recent_tool_lines(messages)
+
     for m in re.finditer(r"```[a-zA-Z]*\n(.*?)\n```", response_content, re.DOTALL):
         block = m.group(1)
-        if block.count("\n") + 1 >= min_lines:
-            return True
+        if block.count("\n") + 1 < min_lines:
+            continue
+
+        block_lines = [line.strip() for line in block.splitlines() if len(line.strip()) >= 4]
+        if block_lines and tool_lines and all(line in tool_lines for line in block_lines):
+            continue
+
+        return True
 
     return False
 

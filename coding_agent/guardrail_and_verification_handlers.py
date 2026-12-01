@@ -177,12 +177,20 @@ def handle_unresolved_verification_alert(state, agent_flags):
     return TurnStatus.OK
 
 
-def handle_unapplied_code_change(response_content, state, agent_flags):
+def handle_unapplied_code_change(response_content, state, agent_flags, active_model_key=None):
     last_user_msg = next(
         (m["content"] for m in reversed(state.messages) if m.get("role") == "user"),
         ""
     )
-    if looks_like_unapplied_code_change(response_content, last_user_message=last_user_msg):
+    is_reasoner = bool(active_model_key and active_model_key == getattr(state, "reasoning_model_key", None))
+    min_lines = 8 if is_reasoner else 5
+
+    if looks_like_unapplied_code_change(
+            response_content,
+            last_user_message=last_user_msg,
+            min_lines=min_lines,
+            messages=state.messages,
+    ):
         agent_flags.consecutive_errors += 1
         agent_flags.recovery_pending = "apply_change"
         agent_flags.record_hit("unapplied_code_change", state.track_guardrail_hits)
