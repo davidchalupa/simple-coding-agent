@@ -225,16 +225,9 @@ def extract_tool_call(response_content: str, allow_patch: bool = True) -> dict |
     )
 
 
-def parse_robust_tool_call(
-    response_content,
-    tool_json_str,
-    allow_patch=True,
-    search_start=0,
-):
-    """Parse a candidate tool JSON string (and optional <payload> block) into {'name', 'args'}."""
-    remainder = response_content[search_start:]
-
-    # Look for <payload> after the tool block first, then inside tool_json_str.
+def _extract_fallback_payload(remainder: str, tool_json_str: str):
+    """Extract fallback payload content from <payload> tags or a trailing fenced code block."""
+    # Check <payload> after the tool JSON first, then inside tool_json_str.
     payload_match = re.search(
         r"<payload>(.*?)(?:</payload>|$)",
         remainder,
@@ -254,81 +247,53 @@ def parse_robust_tool_call(
         if payload_match:
             raw_payload = payload_match.group(1).strip('\r\n')
 
-    # If no <payload> was found, fall back to the first fenced block in the remainder.
+    # Fall back to the first fenced code block in the remainder when no payload is found.
     if not raw_payload:
         m = re.search(r"```[a-zA-Z]*\n(.*?)\n```", remainder, re.DOTALL)
         if m:
             raw_payload = m.group(1)
 
-    # Strip <payload> tags from tool_json_str before attempting JSON parsing.
-    json_clean = re.sub(
-        r"<payload>.*?(?:</payload>|$)",
-        "",
-        tool_json_str,
-        flags=re.DOTALL,
-    ).strip()
+    return raw_payload
 
-    # Capture raw "content" before json.loads so escape repairs preserve literal \n in code.
-    raw_content = _raw_string_arg(json_clean, "content")
 
-    # Primary path: parse clean JSON and apply per-tool content/quote repairs.
-    try:
-        data = json.loads(json_clean, strict=False)
+def _repair_decoded_json_args(name: str, args: dict, json_clean: str, raw_content, raw_payload):
+    """Repair decoded JSON arguments for file-editing tools and clean over-escaped quotes."""
+    # Prefer custom inline decoding of raw "content" before falling back to <payload>.
+    if name in ("write_file", "append_file", "replace_lines"):
+        if raw_content is not None:
+            args["content"] = _decode_inline_content(raw_content)
+        elif not args.get("content") and raw_payload is not None:
+            args["content"] = raw_payload
 
-        if "name" not in data or data.get("name") is None:
-            raise json.JSONDecodeError(
-                "Parsed JSON has no 'name' field.",
-                json_clean,
-                0,
-            )
+    if name == "patch_file":
+        raw_old = _raw_string_arg(json_clean, "old_content")
+        raw_new = _raw_string_arg(json_clean, "new_content")
+        if raw_old is not None:
+            args["old_content"] = _decode_string_field(raw_old)
+        if raw_new is not None:
+            args["new_content"] = _decode_string_field(raw_new)
 
-        if "args" not in data:
-            data["args"] = {}
+    # Normalize over-escaped double quotes across code/patch content fields.
+    for key in ("content", "old_content", "new_content"):
+        if key in args:
+            args[key] = _clean_over_escaped_quotes(args[key])
 
-        name = data["name"]
 
-        if name in ("write_file", "append_file", "replace_lines"):
-            if raw_content is not None:
-                data["args"]["content"] = _decode_inline_content(raw_content)
-            elif not data["args"].get("content") and raw_payload is not None:
-                data["args"]["content"] = raw_payload
-
-        if name == "patch_file":
-            raw_old = _raw_string_arg(json_clean, "old_content")
-            raw_new = _raw_string_arg(json_clean, "new_content")
-            if raw_old is not None:
-                data["args"]["old_content"] = _decode_string_field(raw_old)
-            if raw_new is not None:
-                data["args"]["new_content"] = _decode_string_field(raw_new)
-
-        for key in ("content", "old_content", "new_content"):
-            if key in data["args"]:
-                data["args"][key] = _clean_over_escaped_quotes(data["args"][key])
-
-        return data
-
-    except json.JSONDecodeError:
-        pass
-
-    # Fallback path: extract tool name and arguments via patterns when full JSON fails.
-    cleaned = json_clean.strip()
-    allowed = (
-        "write_file|append_file|replace_lines|read_file|run_cmd|patch_file|"
-        "extract_code_blocks|list_tree|search_codebase|read_symbol"
-        if allow_patch else
+def _build_fallback_tool_pattern(allow_patch: bool) -> str:
+    """Return the regex alternation of allowed tool names for fallback extraction."""
+    if allow_patch:
+        return (
+            "write_file|append_file|replace_lines|read_file|run_cmd|patch_file|"
+            "extract_code_blocks|list_tree|search_codebase|read_symbol"
+        )
+    return (
         "write_file|append_file|read_file|run_cmd|extract_code_blocks|"
         "list_tree|search_codebase|read_symbol"
     )
 
-    m = re.search(fr'"name"\s*:\s*"({allowed})"', cleaned)
-    if not m:
-        raise json.JSONDecodeError(
-            "Could not isolate tool name signature from model string.",
-            json_clean,
-            0,
-        )
 
-    tool_name = m.group(1)
+def _extract_fallback_tool_args(tool_name: str, cleaned: str, raw_payload) -> dict:
+    """Extract tool arguments using regex/partial-JSON rules when full JSON decoding fails."""
     args = {}
 
     if tool_name in ("write_file", "append_file"):
@@ -343,8 +308,7 @@ def parse_robust_tool_call(
             args["content"] = raw_payload
         else:
             args["content"] = ""
-
-        return {"name": tool_name, "args": args}
+        return args
 
     if tool_name == "replace_lines":
         fp = re.search(r'"filepath"\s*:\s*"(.*?)"', cleaned)
@@ -374,8 +338,7 @@ def parse_robust_tool_call(
             args["content"] = raw_payload
         else:
             args["content"] = ""
-
-        return {"name": tool_name, "args": args}
+        return args
 
     if tool_name == "patch_file":
         fp = re.search(r'"filepath"\s*:\s*"(.*?)"', cleaned)
@@ -388,14 +351,13 @@ def parse_robust_tool_call(
             args["old_content"] = _decode_string_field(old)
         if new is not None:
             args["new_content"] = _decode_string_field(new)
-
-        return {"name": tool_name, "args": args}
+        return args
 
     if tool_name == "run_cmd":
         value = _raw_string_arg(cleaned, "command")
         if value is not None:
             args["command"] = json.loads(f'"{value}"')
-        return {"name": tool_name, "args": args}
+        return args
 
     if tool_name == "read_file":
         fp = re.search(r'"filepath"\s*:\s*"(.*?)"', cleaned)
@@ -407,7 +369,7 @@ def parse_robust_tool_call(
             args["start_line"] = int(sl.group(1))
         if ml:
             args["max_lines"] = int(ml.group(1))
-        return {"name": tool_name, "args": args}
+        return args
 
     if tool_name == "list_tree":
         dp = re.search(r'"dir_path"\s*:\s*"(.*?)"', cleaned)
@@ -416,7 +378,7 @@ def parse_robust_tool_call(
             args["dir_path"] = dp.group(1)
         if md:
             args["max_depth"] = int(md.group(1))
-        return {"name": tool_name, "args": args}
+        return args
 
     if tool_name == "search_codebase":
         dp = re.search(r'"dir_path"\s*:\s*"(.*?)"', cleaned)
@@ -431,10 +393,10 @@ def parse_robust_tool_call(
             args["is_regex"] = rg.group(1).lower() == "true"
         if mm:
             args["max_matches"] = int(mm.group(1))
-        return {"name": tool_name, "args": args}
+        return args
 
     if tool_name == "extract_code_blocks":
-        return {"name": tool_name, "args": json.loads(cleaned).get("args", {})}
+        return json.loads(cleaned).get("args", {})
 
     if tool_name == "read_symbol":
         fp = re.search(r'"filepath"\s*:\s*"(.*?)"', cleaned)
@@ -443,10 +405,70 @@ def parse_robust_tool_call(
             args["filepath"] = fp.group(1)
         if sym is not None:
             args["symbol_name"] = json.loads(f'"{sym}"')
-        return {"name": tool_name, "args": args}
+        return args
 
-    raise json.JSONDecodeError(
-        "Fallback pattern parser extraction failed.",
-        json_clean,
-        0,
-    )
+    return args
+
+
+def parse_robust_tool_call(
+    response_content,
+    tool_json_str,
+    allow_patch=True,
+    search_start=0,
+):
+    """Parse a candidate tool JSON string (and optional <payload> block) into {'name', 'args'}."""
+    remainder = response_content[search_start:]
+    raw_payload = _extract_fallback_payload(remainder, tool_json_str)
+
+    # Strip <payload> tags from tool_json_str before attempting JSON parsing.
+    json_clean = re.sub(
+        r"<payload>.*?(?:</payload>|$)",
+        "",
+        tool_json_str,
+        flags=re.DOTALL,
+    ).strip()
+
+    # Capture raw "content" before json.loads so escape repairs preserve literal \n in code.
+    raw_content = _raw_string_arg(json_clean, "content")
+
+    # Primary path: parse clean JSON and apply per-tool content/quote repairs.
+    try:
+        data = json.loads(json_clean, strict=False)
+
+        if "name" not in data or data.get("name") is None:
+            raise json.JSONDecodeError(
+                "Parsed JSON has no 'name' field.",
+                json_clean,
+                0,
+            )
+
+        if "args" not in data:
+            data["args"] = {}
+
+        _repair_decoded_json_args(
+            data["name"],
+            data["args"],
+            json_clean,
+            raw_content,
+            raw_payload,
+        )
+        return data
+
+    except json.JSONDecodeError:
+        pass
+
+    # Fallback path: extract tool name and arguments via patterns when full JSON fails.
+    cleaned = json_clean.strip()
+    allowed = _build_fallback_tool_pattern(allow_patch)
+
+    m = re.search(fr'"name"\s*:\s*"({allowed})"', cleaned)
+    if not m:
+        raise json.JSONDecodeError(
+            "Could not isolate tool name signature from model string.",
+            json_clean,
+            0,
+        )
+
+    tool_name = m.group(1)
+    args = _extract_fallback_tool_args(tool_name, cleaned, raw_payload)
+    return {"name": tool_name, "args": args}
