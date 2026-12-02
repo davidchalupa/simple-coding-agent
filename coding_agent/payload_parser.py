@@ -3,6 +3,8 @@ import re
 
 
 def _is_example_context(text: str, match_start: int) -> bool:
+    """Return True if text immediately before a match looks like example or tutorial prose."""
+    # Look back up to 300 characters so we catch lead-in phrases like "for example" or "here's how".
     prefix = text[max(0, match_start - 300):match_start].lower()
     patterns = [
         r'\bfor example\b', r'\bfor instance\b', r'\ban example\b',
@@ -14,9 +16,12 @@ def _is_example_context(text: str, match_start: int) -> bool:
 
 
 def _has_trailing_prose(text: str, match_end: int) -> bool:
+    """Return True if non-payload, non-code prose follows a bare JSON candidate."""
     suffix = text[match_end:].strip()
     if not suffix:
         return False
+
+    # Strip trailing <payload> tags, fenced blocks, and backticks before checking for prose text.
     suffix = re.sub(r"<payload>.*?(?:</payload>|$)", "", suffix, flags=re.DOTALL)
     suffix = re.sub(r"```.*?```", "", suffix, flags=re.DOTALL)
     suffix = re.sub(r"`+", "", suffix)
@@ -24,10 +29,12 @@ def _has_trailing_prose(text: str, match_end: int) -> bool:
 
 
 def _clean_over_escaped_quotes(text):
+    """Normalize over-escaped double quotes (\\") to plain double quotes in strings."""
     return text.replace('\\"', '"') if isinstance(text, str) else text
 
 
 def _extract_balanced_json_object(text, start_idx=0):
+    """Extract a balanced {...} substring starting at or after start_idx, respecting strings."""
     start = text.find('{', start_idx)
     if start == -1:
         return None
@@ -39,6 +46,7 @@ def _extract_balanced_json_object(text, start_idx=0):
     for i in range(start, len(text)):
         ch = text[i]
         if in_string:
+            # Consume the escaped character so \" or \\ does not prematurely close/open quotes.
             if escape:
                 escape = False
             elif ch == '\\':
@@ -47,6 +55,7 @@ def _extract_balanced_json_object(text, start_idx=0):
                 in_string = False
             continue
 
+        # Track brace depth only outside JSON string literals.
         if ch == '"':
             in_string = True
         elif ch == '{':
@@ -60,6 +69,7 @@ def _extract_balanced_json_object(text, start_idx=0):
 
 
 def _raw_string_arg(text, key):
+    """Extract the raw (undecoded) JSON string value for a given key from text."""
     m = re.search(
         rf'"{re.escape(key)}"\s*:\s*"((?:\\.|[^"\\])*)"',
         text,
@@ -70,12 +80,12 @@ def _raw_string_arg(text, key):
 
 def _fix_double_escaped_newlines(raw):
     """
-    Detects the specific pathology where the model emitted \\n (JSON-decodes to literal
-    backslash-n) everywhere a real newline was intended, rather than \n (JSON-decodes to
-    an actual newline). Heuristic: three or more \\n sequences is treated as over-escaped
-    source code rather than legitimate content that needs a literal backslash-n.
+    Detect when a model emitted \\n everywhere a newline was intended rather than \\n.
 
-    IMPORTANT: \\n is valid JSON (it decodes cleanly to the two characters '\' and 'n'),
+    Heuristic: three or more \\n sequences indicates over-escaped source code rather than
+    legitimate content containing a literal backslash-n.
+
+    IMPORTANT: \\n is valid JSON (it decodes cleanly to the two characters '\\' and 'n'),
     so this must be checked BEFORE trusting a successful json.loads — a plain try/except
     around json.loads will never raise on this input and will silently return the wrong,
     over-escaped result.
@@ -86,14 +96,14 @@ def _fix_double_escaped_newlines(raw):
         return raw.replace(r'\\n', r'\n')
     return raw
 
+
 def _decode_inline_content(raw):
     """
-    Decode a raw JSON string value for file content.
+    Decode a raw JSON string value for file content while handling model escape quirks.
 
     Repairs:
     1. Removes invalid JSON-style escaping of single quotes: \\'
-    2. Distinguishes structural escaped newlines from literal \\n inside
-       Python string literals.
+    2. Distinguishes structural escaped newlines from literal \\n inside Python string literals.
     """
     if raw is None:
         return ""
@@ -103,15 +113,14 @@ def _decode_inline_content(raw):
     quote_char = None
 
     while i < len(raw):
-        # JSON-level escaped single quote. It is not a meaningful JSON escape,
-        # so preserve the Python source apostrophe and do not change quote state.
+        # JSON-level escaped single quote is not a meaningful JSON escape; keep literal '
+        # without changing Python quote state.
         if raw.startswith(r"\'", i):
             out.append("'")
             i += 2
             continue
 
-        # JSON-level escaped double quote. If we're not inside a single-quoted
-        # Python string, this is a Python double-quote delimiter.
+        # Track double-quote state when not inside a single-quoted Python string.
         if raw.startswith(r'\"', i):
             if quote_char == '"':
                 quote_char = None
@@ -122,7 +131,7 @@ def _decode_inline_content(raw):
             i += 2
             continue
 
-        # Unescaped single quote in the raw payload is a Python quote delimiter.
+        # Unescaped single quote in the raw payload acts as a Python quote delimiter.
         if raw[i] == "'":
             if quote_char == "'":
                 quote_char = None
@@ -133,9 +142,8 @@ def _decode_inline_content(raw):
             i += 1
             continue
 
-        # Doubly escaped newline:
-        #   outside Python string -> structural line break
-        #   inside Python string  -> literal \n
+        # Doubly escaped newline: outside a Python string it becomes a structural newline,
+        # while inside a Python string it stays a literal \n escape in code.
         if raw.startswith(r'\\n', i):
             if quote_char is None:
                 out.append(r'\n')
@@ -148,6 +156,7 @@ def _decode_inline_content(raw):
         out.append(raw[i])
         i += 1
 
+    # Decode via JSON string unescaping with strict=False to tolerate control chars.
     try:
         return json.loads(f'"{"".join(out)}"', strict=False)
     except json.JSONDecodeError:
@@ -155,22 +164,24 @@ def _decode_inline_content(raw):
 
 
 def _decode_string_field(raw):
-    """Shared decode-with-repair for any raw JSON string field that may contain
-    multi-line source content (old_content, new_content, etc.), not just `content`."""
+    """Decode a raw JSON string field that may hold multi-line source code (such as patch args)."""
     if raw is None:
         return None
     return _decode_inline_content(raw)
 
 
 def extract_tool_call(response_content: str, allow_patch: bool = True) -> dict | None:
+    """Locate a tool-call JSON block in model output and parse it into a structured dict."""
     tool_json_str = None
     search_start = 0
 
+    # Priority 1: explicit <tool_call> wrapper tags.
     m = re.search(r"<tool_call>(.*?)</tool_call>", response_content, re.DOTALL)
     if m:
         tool_json_str = m.group(1).strip()
         search_start = m.end()
     else:
+        # Priority 2: fenced ```json blocks containing "name", skipping example prose.
         candidates = []
         for m in re.finditer(r"```json\s*\n(.*?)\n```", response_content, re.DOTALL):
             candidate = m.group(1).strip()
@@ -188,12 +199,11 @@ def extract_tool_call(response_content: str, allow_patch: bool = True) -> dict |
                     f"tool call per turn."
                 )
 
-            # A valid fenced JSON tool call may be followed by explanatory prose.
-            # Documentation examples are filtered above by _is_example_context().
-            # Do not reject a candidate solely because text follows its code fence.
+            # Allow trailing explanation after a fenced JSON block; examples were filtered above.
             candidate, start, end = candidates[0]
             tool_json_str, search_start = candidate, end
 
+    # Priority 3: bare balanced JSON object with "name", rejecting example context or trailing prose.
     if not tool_json_str:
         m = re.search(r'\{\s*"name"\s*:\s*"[^"]+"', response_content, re.DOTALL)
         if m and not _is_example_context(response_content, m.start()):
@@ -221,8 +231,10 @@ def parse_robust_tool_call(
     allow_patch=True,
     search_start=0,
 ):
+    """Parse a candidate tool JSON string (and optional <payload> block) into {'name', 'args'}."""
     remainder = response_content[search_start:]
 
+    # Look for <payload> after the tool block first, then inside tool_json_str.
     payload_match = re.search(
         r"<payload>(.*?)(?:</payload>|$)",
         remainder,
@@ -242,11 +254,13 @@ def parse_robust_tool_call(
         if payload_match:
             raw_payload = payload_match.group(1).strip('\r\n')
 
+    # If no <payload> was found, fall back to the first fenced block in the remainder.
     if not raw_payload:
         m = re.search(r"```[a-zA-Z]*\n(.*?)\n```", remainder, re.DOTALL)
         if m:
             raw_payload = m.group(1)
 
+    # Strip <payload> tags from tool_json_str before attempting JSON parsing.
     json_clean = re.sub(
         r"<payload>.*?(?:</payload>|$)",
         "",
@@ -254,10 +268,10 @@ def parse_robust_tool_call(
         flags=re.DOTALL,
     ).strip()
 
-    # For file-content tools, decode the raw content field ourselves.
-    # This preserves literal source "\\n" while fixing extra-escaped line breaks.
+    # Capture raw "content" before json.loads so escape repairs preserve literal \n in code.
     raw_content = _raw_string_arg(json_clean, "content")
 
+    # Primary path: parse clean JSON and apply per-tool content/quote repairs.
     try:
         data = json.loads(json_clean, strict=False)
 
@@ -296,6 +310,7 @@ def parse_robust_tool_call(
     except json.JSONDecodeError:
         pass
 
+    # Fallback path: extract tool name and arguments via patterns when full JSON fails.
     cleaned = json_clean.strip()
     allowed = (
         "write_file|append_file|replace_lines|read_file|run_cmd|patch_file|"
@@ -343,6 +358,7 @@ def parse_robust_tool_call(
         if el:
             args["end_line"] = int(el.group(1))
 
+        # Unescape \" before \\ so escaped backslashes remain single backslashes.
         for key in ("expected_start_snippet", "expected_end_snippet"):
             value = _raw_string_arg(cleaned, key)
             if value is not None:
