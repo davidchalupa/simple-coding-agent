@@ -129,6 +129,28 @@ def switch_model_based_on_recovery(state, switcher, llm, context_window):
     return llm, context_window
 
 
+def select_model_for_turn(user_input, state, switcher):
+    """Select which model (coder or reasoner) to use for this turn based on user input."""
+    use_reasoner, routing_reason = should_route_to_reasoner(user_input)
+
+    if use_reasoner and state.reasoning_model_key:
+        active_model_key = state.reasoning_model_key
+        reasoning_display = MODEL_REGISTRY[state.reasoning_model_key]["display_name"]
+        print(f"\n🧭 [Model Router] Decision: 🧠 REASONER ({reasoning_display}) | Reason: {routing_reason}")
+    else:
+        active_model_key = state.primary_model_key
+        if use_reasoner and not state.reasoning_model_key:
+            print(
+                f"\n🧭 [Model Router] Reasoner triggered, but no --reasoning-model provided. Falling back to coder.")
+        else:
+            print(f"\n🧭 [Model Router] Decision: 💻 CODER ({switcher.display_name}) | Reason: {routing_reason}")
+
+    # Load the selected model for this turn via ModelSwitcher
+    llm, context_window = switcher.load(active_model_key)
+
+    return active_model_key, llm, context_window
+
+
 def main(state, execution_state):
     if state.light_system_prompt:
         system_prompt = system_prompt_builder_light.build_system_prompt(allow_patch=state.allow_patch)
@@ -170,23 +192,8 @@ def main(state, execution_state):
         if handle_macros(user_input, state, execution_state, system_prompt, context_window):
             continue
 
-        # === ROUTING HEURISTIC & DYNAMIC MODEL SWITCHING ===
-        use_reasoner, routing_reason = should_route_to_reasoner(user_input)
-
-        if use_reasoner and state.reasoning_model_key:
-            active_model_key = state.reasoning_model_key
-            reasoning_display = MODEL_REGISTRY[state.reasoning_model_key]["display_name"]
-            print(f"\n🧭 [Model Router] Decision: 🧠 REASONER ({reasoning_display}) | Reason: {routing_reason}")
-        else:
-            active_model_key = state.primary_model_key
-            if use_reasoner and not state.reasoning_model_key:
-                print(
-                    f"\n🧭 [Model Router] Reasoner triggered, but no --reasoning-model provided. Falling back to coder.")
-            else:
-                print(f"\n🧭 [Model Router] Decision: 💻 CODER ({switcher.display_name}) | Reason: {routing_reason}")
-
-        # Load the selected model for this turn via ModelSwitcher
-        llm, context_window = switcher.load(active_model_key)
+        # Routing heuristic and dynamic model switching
+        active_model_key, llm, context_window = select_model_for_turn(user_input, state, switcher)
 
         # Standard execution or continuation of sandbox mode
         state.messages.append({"role": "user", "content": user_input})
