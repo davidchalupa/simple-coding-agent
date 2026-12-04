@@ -1,163 +1,12 @@
-import sys
 import os
 
 from pathlib import Path
 
 from coding_agent.guardrails.tools import looks_like_unapplied_code_change
-from coding_agent.guardrails.common import normalise_verification_path
-from coding_agent.guardrails.structural_integrity.symbol_replacement import detect_partial_symbol_redefinition
 from coding_agent.guardrails.execution_guardrails.read_guards import looks_like_memory_regurgitation_on_read_request
+from coding_agent.guardrails.structural_integrity.symbol_replacement import detect_partial_symbol_redefinition
+
 from coding_agent.types import TurnStatus
-
-
-def record_recovery_progress(tool_name, tool_result, was_mod, agent_flags) -> bool:
-    """Reset the error streak only after a required recovery succeeds."""
-    pending = getattr(agent_flags, "recovery_pending", None)
-    if not pending:
-        return False
-
-    result_text = str(tool_result).lstrip().lower()
-    if result_text.startswith(("error:", "❌", "⚠️ action failed", "traceback")):
-        return False
-
-    successful_read = (
-        pending == "fresh_read"
-        and tool_name in {"read_file", "read_symbol"}
-    )
-    successful_edit = (
-        pending in {"apply_change", "complete_symbol_edit"}
-        and tool_name in {"write_file", "append_file", "patch_file", "replace_lines"}
-        and bool(was_mod)
-    )
-    if not (successful_read or successful_edit):
-        return False
-
-    agent_flags.consecutive_errors = 0
-    agent_flags.recovery_pending = None
-
-    return True
-
-
-def mark_post_edit_verification_required(
-    tool_name, tool_args, was_mod, agent_flags, state
-):
-    """Require read-back after a successful Python source edit."""
-    modifying_tools = {
-        "write_file", "append_file", "patch_file", "replace_lines"
-    }
-
-    if tool_name not in modifying_tools or not was_mod:
-        return
-
-    filepath = normalise_verification_path(
-        tool_args.get("filepath"), state
-    )
-
-    if filepath and Path(filepath).suffix.lower() in {".py", ".pyi"}:
-        agent_flags.post_edit_verification_pending.add(filepath)
-
-
-def record_post_edit_readback(
-    tool_name, tool_args, tool_result, agent_flags, state
-):
-    """Clear a pending requirement only after reading back that same file."""
-    if tool_name not in {"read_file", "read_symbol"}:
-        return None
-
-    filepath = normalise_verification_path(
-        tool_args.get("filepath"), state
-    )
-    if not filepath:
-        return None
-
-    pending = agent_flags.post_edit_verification_pending
-    if filepath not in pending:
-        return None
-
-    result_text = str(tool_result).lstrip().lower()
-
-    # Match the failure conventions already used by record_recovery_progress.
-    if not result_text or result_text.startswith((
-        "error:", "❌", "⚠️ action failed", "traceback",
-        "file not found", "symbol not found"
-    )):
-        return None
-
-    pending.remove(filepath)
-    return filepath
-
-
-def handle_pending_post_edit_readback(state, agent_flags) -> TurnStatus:
-    """Prevent the agent from ending a turn before reading back its edits."""
-    pending = getattr(agent_flags, "post_edit_verification_pending", set())
-
-    if not pending:
-        return TurnStatus.OK
-
-    paths = "\n".join(f"- {path}" for path in sorted(pending))
-
-    agent_flags.record_hit(
-        "post_edit_readback_required",
-        state.track_guardrail_hits
-    )
-
-    state.messages.append({
-        "role": "user",
-        "content": (
-            "SYSTEM ALERT: POST-EDIT READ-BACK REQUIRED\n\n"
-            "You successfully modified Python source code, but have not yet "
-            "read back the saved version. The task is NOT ready for completion.\n\n"
-            f"File(s) requiring read-back:\n{paths}\n\n"
-            "REQUIRED ACTION:\n"
-            "1. Call read_symbol for the modified function or class, where possible. "
-            "Otherwise use read_file to inspect the changed code.\n"
-            "2. Inspect the actual saved contents, not the replacement payload "
-            "you intended to write.\n"
-            "3. Compare the saved implementation against the user's original "
-            "requirements.\n"
-            "4. If anything is missing or incorrect, fix it and read it back again.\n\n"
-            "Do not declare Task Complete until the read-back has been inspected."
-        )
-    })
-
-    return TurnStatus.TRY_AGAIN
-
-
-def handle_automated_follow_up(state, agent_flags, execution_state, tool_args):
-    """Automated follow-up trigger"""
-    if state.force_testing and agent_flags.file_was_modified and not execution_state.is_split_mode:
-        # Directly use .get() since tool_args is guaranteed to be a dict
-        raw_path = tool_args.get("filepath", "")
-        fn = Path(raw_path).name.lower()
-        if (raw_path and fn.endswith(".py") and
-                (fn.startswith("test_") or fn.endswith("_test.py")) and not execution_state.has_prompted_for_tests):
-            print("\n[System]: Automatically queuing follow-up test prompt.")
-            safe_exec = sys.executable.replace("\\", "/")
-            state.messages.append({"role": "user",
-                                   "content": f"Great. Use `run_cmd` (e.g. `\"{safe_exec}\" -m unittest`) to verify. If a test fails, analyze if the test itself is wrong before fixing the source code."})
-            execution_state.has_prompted_for_tests = True
-        else:
-            print("\n[System]: Main script written / modified.")
-
-
-def handle_empty_generation(response_content, agent_flags, state):
-    """Catch empty/near-empty generations before anything else processes them."""
-    if not response_content or len(response_content.strip()) < 5:
-        agent_flags.consecutive_errors += 1
-        agent_flags.record_hit("empty_generation", state.track_guardrail_hits)
-        if agent_flags.consecutive_errors >= 3:
-            print("🛑 [Circuit Breaker] Model producing empty responses. Forcing turn end.")
-            return True
-        print("🛡️  [Guardrail] Empty or near-empty generation detected — prompting to continue.")
-        state.messages.append({
-            "role": "user",
-            "content": (
-                "System Alert: your last response was empty. If the previous action succeeded, "
-                "state that briefly. If more work remains, take the next action now."
-            )
-        })
-        return True
-    return False
 
 
 def handle_unresolved_verification_alert(state, agent_flags):
@@ -258,7 +107,6 @@ def handle_memory_regurgitation_on_read(response_content, state, agent_flags):
             "contents yet. Call read_file now to see the real content before saying anything about it."})
         return TurnStatus.TRY_AGAIN
     return TurnStatus.OK
-
 
 def handle_partial_symbol_replacement(tool_name, tool_args, agent_flags, state) -> TurnStatus:
     """Block replace_lines calls that redefine only part of an existing symbol.

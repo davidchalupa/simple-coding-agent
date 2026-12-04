@@ -12,27 +12,30 @@ from common.display_tools import format_tool_args_for_display
 from common.model_switcher import ModelSwitcher
 
 from coding_agent import system_prompt_builder_light, system_prompt_builder
-from coding_agent.welcome_banner import display_welcome_banner
 from coding_agent import payload_parser
+from coding_agent.welcome_banner import display_welcome_banner
 from coding_agent.types import TurnStatus
-from coding_agent.input_and_macro_handlers import (handle_user_input, handle_macros, handle_ast_extraction_interception,
-                                                   handle_sandbox_guardrail)
+from coding_agent.input_and_macro_handlers import (
+    handle_user_input, handle_macros, handle_ast_extraction_interception, handle_sandbox_guardrail
+)
 
 from coding_agent.guardrails.detectors import should_route_to_reasoner
-from coding_agent.guardrails.verification.self_verification import handle_self_verification_and_healing
-from coding_agent.guardrail_and_verification_handlers import (handle_automated_follow_up, handle_empty_generation,
-                                                              handle_unresolved_verification_alert, handle_unapplied_code_change,
-                                                              handle_literal_ellipsis_anchor,
-                                                              handle_memory_regurgitation_on_read,
-                                                              handle_partial_symbol_replacement,
-                                                              record_recovery_progress, handle_pending_post_edit_readback,
-                                                              mark_post_edit_verification_required,
-                                                              record_post_edit_readback)
 from coding_agent.guardrails.execution_guardrails.schema_validation import validate_tool_call
 from coding_agent.guardrails.execution_guardrails.read_guards import check_and_handle_unread_replace_lines
+from coding_agent.guardrails.turn_handlers.completion_guards import handle_empty_generation
+from coding_agent.guardrails.turn_handlers.follow_ups import handle_automated_follow_up
+from coding_agent.guardrails.turn_handlers.alert_handling import (
+    handle_unresolved_verification_alert, handle_unapplied_code_change, handle_literal_ellipsis_anchor,
+    handle_memory_regurgitation_on_read, handle_partial_symbol_replacement
+)
 from coding_agent.guardrails.structural_integrity.file_modification_guards import (
     check_and_handle_identical_write, check_and_handle_drastic_shrinkage, check_and_handle_loop_guardrail
 )
+from coding_agent.guardrails.verification.readback import (
+    handle_pending_post_edit_readback, mark_post_edit_verification_required, record_post_edit_readback
+)
+from coding_agent.guardrails.verification.self_verification import handle_self_verification_and_healing
+from coding_agent.guardrails.recovery.progress_tracking import record_recovery_progress
 from coding_agent.guardrails.content_recovery import handle_content_recovery
 from coding_agent.guardrails.tool_response_reinforcement import manage_tool_response
 
