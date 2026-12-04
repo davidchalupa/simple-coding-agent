@@ -3,6 +3,8 @@ import json
 
 from pathlib import Path
 
+from typing import Optional
+
 from common.input_handler import get_user_prompt
 from common.execute_tool import execute_tool
 from common.guardrail_tools import check_context_guardrail
@@ -152,6 +154,69 @@ def select_model_for_turn(user_input, state, switcher):
     llm, context_window = switcher.load(active_model_key)
 
     return active_model_key, llm, context_window
+
+
+def get_content_key(tool_name: str) -> str:
+    """Returns the correct key for extracting content based on tool name."""
+    return "new_content" if tool_name == "patch_file" else "content"
+
+
+def validate_and_prepare_tool_call(
+        tool_name: str, tool_args: dict, state: AgentState, agent_flags: AgentFlags, content_key: Optional[str] = None
+) -> tuple[TurnStatus | None, dict]:
+    """Validates a tool call and prepares it for execution."""
+    # Path resolution
+    for key in ["filepath", "dir_path"]:
+        if key in tool_args and not os.path.isabs(tool_args[key]):
+            tool_args[key] = os.path.abspath(os.path.join(state.session_cwd, tool_args[key]))
+
+    # Payload recovery, empty file guard & no-op / regurgitation guardrail
+    if tool_name in ["write_file", "append_file", "patch_file", "replace_lines"]:
+        turn_status = handle_content_recovery(state, agent_flags, tool_args, content_key, tool_name)
+        if turn_status in [TurnStatus.END_TURN, TurnStatus.TRY_AGAIN]:
+            return turn_status, tool_args
+
+        if tool_name == "write_file":
+            intercepted, should_break = check_and_handle_identical_write(tool_args, state, agent_flags,
+                                                                         content_key)
+            if intercepted:
+                if should_break:
+                    return TurnStatus.END_TURN, tool_args
+                return TurnStatus.TRY_AGAIN, tool_args
+            if check_and_handle_drastic_shrinkage(tool_args, state, agent_flags, content_key):
+                return TurnStatus.TRY_AGAIN, tool_args
+
+    turn_status = handle_partial_symbol_replacement(tool_name, tool_args, agent_flags, state)
+    if turn_status in [TurnStatus.END_TURN, TurnStatus.TRY_AGAIN]:
+        return turn_status, tool_args
+
+    if tool_name == "write_file" and agent_flags.repair_required and os.path.isfile(tool_args.get("filepath", "")):
+        agent_flags.record_hit("repair_required_write_block", state.track_guardrail_hits)
+        state.messages.append({
+            "role": "user",
+            "content": (
+                "System Alert: `write_file` is blocked during repair of an existing file.\n"
+                "The previous change failed verification.\n"
+                "You must preserve the existing file and make a targeted fix using "
+                "`patch_file` or `replace_lines`.\n"
+                "Read the relevant code first if necessary. Do not regenerate the "
+                "entire file."
+            )
+        })
+        return TurnStatus.TRY_AGAIN, tool_args
+
+    if check_and_handle_unread_replace_lines(tool_name, tool_args, state, agent_flags):
+        agent_flags.record_hit("stale_read_guard", state.track_guardrail_hits)
+        agent_flags.recovery_pending = "fresh_read"
+        return TurnStatus.TRY_AGAIN, tool_args
+
+    intercepted, should_break = check_and_handle_loop_guardrail(tool_name, tool_args, state, agent_flags)
+    if intercepted:
+        if should_break:
+            return TurnStatus.END_TURN, tool_args
+        return TurnStatus.TRY_AGAIN, tool_args
+
+    return TurnStatus.OK, tool_args  # Tool is ready to execute
 
 
 def main(state, execution_state):
@@ -350,62 +415,15 @@ def main(state, execution_state):
                     if is_truncated and tool_name == "write_file":
                         raise json.JSONDecodeError("Incomplete payload due to context limit.", "", 0)
 
-                    # Path resolution
-                    for key in ["filepath", "dir_path"]:
-                        if key in tool_args and not os.path.isabs(tool_args[key]):
-                            tool_args[key] = os.path.abspath(os.path.join(state.session_cwd, tool_args[key]))
+                    content_key = get_content_key(tool_name)
 
-                    # Define standard payload key handling
-                    content_key = "new_content" if tool_name == "patch_file" else "content"
+                    turn_status, prepared_tool_args = validate_and_prepare_tool_call(
+                        tool_name, tool_args, state, agent_flags, content_key
+                    )
 
-                    # Payload recovery, empty file guard & no-op / regurgitation guardrail
-                    if tool_name in ["write_file", "append_file", "patch_file", "replace_lines"]:
-                        turn_status = handle_content_recovery(state, agent_flags, tool_args, content_key, tool_name)
-                        if turn_status == TurnStatus.END_TURN:
-                            break
-                        elif turn_status == TurnStatus.TRY_AGAIN:
-                            continue
-
-                        if tool_name == "write_file":
-                            intercepted, should_break = check_and_handle_identical_write(tool_args, state, agent_flags,
-                                                                                         content_key)
-                            if intercepted:
-                                if should_break:
-                                    break
-                                continue
-                            if check_and_handle_drastic_shrinkage(tool_args, state, agent_flags, content_key):
-                                continue
-
-                    turn_status = handle_partial_symbol_replacement(tool_name, tool_args, agent_flags, state)
-                    if turn_status == TurnStatus.TRY_AGAIN:
-                        continue
                     if turn_status == TurnStatus.END_TURN:
                         break
-
-                    if tool_name == "write_file" and agent_flags.repair_required and os.path.isfile(tool_args.get("filepath", "")):
-                        agent_flags.record_hit("repair_required_write_block", state.track_guardrail_hits)
-                        state.messages.append({
-                            "role": "user",
-                            "content": (
-                                "System Alert: `write_file` is blocked during repair of an existing file.\n"
-                                "The previous change failed verification.\n"
-                                "You must preserve the existing file and make a targeted fix using "
-                                "`patch_file` or `replace_lines`.\n"
-                                "Read the relevant code first if necessary. Do not regenerate the "
-                                "entire file."
-                            )
-                        })
-                        continue
-
-                    if check_and_handle_unread_replace_lines(tool_name, tool_args, state, agent_flags):
-                        agent_flags.record_hit("stale_read_guard", state.track_guardrail_hits)
-                        agent_flags.recovery_pending = "fresh_read"
-                        continue
-
-                    intercepted, should_break = check_and_handle_loop_guardrail(tool_name, tool_args, state, agent_flags)
-                    if intercepted:
-                        if should_break:
-                            break
+                    elif turn_status == TurnStatus.TRY_AGAIN:
                         continue
 
                     # --- EXECUTION ---
