@@ -95,6 +95,7 @@ class AgentFlags:
         self.repair_required = False
         self.guardrail_hits = {}  # NEW: {guardrail_name: count} for this user-turn cycle
         self.tool_calls_this_turn = 0
+        self.run_cmd_needs_rerun = False
 
     def record_hit(self, name, enabled=True):
         """No-op when tallying is disabled, so call sites never need an `if` wrapper."""
@@ -539,6 +540,10 @@ def main(state, execution_state):
                         tool_result, tool_reinforcement, was_mod = execute_tool(tool_name, tool_args, execution_state.is_split_mode)
                         agent_flags.tool_calls_this_turn += 1
                         agent_flags.file_was_modified = agent_flags.file_was_modified or was_mod
+                        if was_mod:
+                            agent_flags.run_cmd_needs_rerun = True
+                        elif tool_name == "run_cmd":
+                            agent_flags.run_cmd_needs_rerun = False
 
                         if was_mod and tool_name in {"write_file", "append_file", "patch_file", "replace_lines"}:
                             edited_path = tool_args.get("filepath")
