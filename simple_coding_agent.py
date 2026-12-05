@@ -394,6 +394,125 @@ def display_tool_preview(tool_name: str, tool_args: dict, display_args: dict, ta
         print(f"Arguments: {display_args}")
 
 
+def handle_tool_approval_and_execution(state, execution_state, agent_flags, tool_name, tool_args):
+    approval = input("Allow this action? (y/n/edit): ").strip().lower()
+    tool_result, tool_reinforcement = "", ""
+    should_break = False
+
+    if approval == 'y':
+        tool_result, tool_reinforcement, was_mod = execute_tool(
+            tool_name, tool_args, execution_state.is_split_mode
+        )
+        agent_flags.tool_calls_this_turn += 1
+        agent_flags.file_was_modified = agent_flags.file_was_modified or was_mod
+        if was_mod:
+            agent_flags.run_cmd_needs_rerun = True
+        elif tool_name == "run_cmd":
+            agent_flags.run_cmd_needs_rerun = False
+
+        if was_mod and tool_name in {"write_file", "append_file", "patch_file", "replace_lines"}:
+            edited_path = tool_args.get("filepath")
+            if edited_path:
+                agent_flags.recent_tool_signatures = [
+                    sig for sig in agent_flags.recent_tool_signatures
+                    if not (sig.startswith(("read_file:", "read_symbol:")) and edited_path in sig)
+                ]
+
+        # Reset awaiting fix flag
+        if tool_name in ["write_file", "append_file", "patch_file", "replace_lines"] and was_mod:
+            agent_flags.awaiting_fix = False
+
+        # A rejected edit must remain an outstanding repair task.
+        EDIT_TOOLS = {"write_file", "append_file", "patch_file", "replace_lines"}
+        EDIT_FAILURE_MARKERS = (
+            "⚠️ action reverted",
+            "action failed",
+            "syntaxerror",
+            "traceback",
+            "error:",
+        )
+
+        result_lower = str(tool_result).lower()
+        if (tool_name in EDIT_TOOLS and not was_mod and any(marker in result_lower for marker in EDIT_FAILURE_MARKERS)):
+            agent_flags.awaiting_fix = True
+            agent_flags.record_hit("edit_failure_requires_repair", state.track_guardrail_hits)
+
+        print("⚙️  Tool execution finished.")
+
+        # Prune stale reads from history before adding the fresh one ---
+        prune_stale_reads(state.messages, tool_name, tool_args, tool_result)
+
+        # Auxiliary output of the tool_result, useful for debugging
+        MAX_RESULT_PREVIEW = 400
+        if len(tool_result) > MAX_RESULT_PREVIEW:
+            preview = tool_result[:MAX_RESULT_PREVIEW]
+            print(f"   Result ({len(tool_result)} chars, truncated): {preview}...")
+        else:
+            print(f"   Result: {tool_result}")
+
+        # --- catch patch_file execution-time failures before they're silently ignored ---
+        if tool_name == "patch_file" and "Error" in tool_result:
+            agent_flags.record_hit("patch_file_execution_failure", state.track_guardrail_hits)
+            tool_reinforcement += (
+                f"\n\nSystem Alert: `patch_file` failed — the file was NOT changed. The task is not "
+                f"complete. Review the error above and retry with a corrected old_content, or switch "
+                f"to replace_lines."
+            )
+
+        # Self-Verification
+        success, tool_reinforcement = handle_self_verification_and_healing(
+            state, tool_name, tool_args, agent_flags, tool_reinforcement, was_mod, tool_result
+        )
+        if not success:
+            state.messages.append(
+                {"role": "user", "content": f"Tool Result:\n{tool_result}{tool_reinforcement}"}
+            )
+            return True
+
+        if record_recovery_progress(tool_name, tool_result, was_mod, agent_flags):
+            print("\n🛡️ [Recovery] Required recovery action succeeded. Consecutive error streak reset.")
+
+        tool_reinforcement += "\n\nSystem Alert: Tool executed successfully."
+
+        tool_reinforcement = manage_tool_response(
+            tool_name, tool_args, tool_result, agent_flags, state, tool_reinforcement
+        )
+
+        # A successful source edit creates a mandatory read-back requirement.
+        mark_post_edit_verification_required(
+            tool_name, tool_args, was_mod, agent_flags, state
+        )
+
+        # A successful read of the same file satisfies the read-back requirement.
+        readback_path = record_post_edit_readback(
+            tool_name, tool_args, tool_result, agent_flags, state
+        )
+
+        if readback_path:
+            tool_reinforcement += (
+                "\n\n[Post-edit verification] The saved file has now been read back. "
+                "Inspect the actual saved implementation above and compare it against "
+                "the user's original requirements. Do not assume that the intended "
+                "replacement payload and saved code are necessarily identical. "
+                "If the implementation satisfies the user's requirements, respond "
+                "with 'Task Complete' in plain text. Do not reproduce the implementation "
+                "in a Markdown code block, rewrite the file, or make additional changes. "
+                "If you identify a specific defect, make only the necessary targeted "
+                "correction and verify it again."
+            )
+
+    elif approval == 'edit':
+        tool_result = f"User denied and provided feedback: {input('Feedback: ')}"
+    else:
+        tool_result = "User denied permission."
+        print("🛑 Action blocked.")
+
+    state.messages.append(
+        {"role": "user", "content": f"Tool Execution Result:\n{tool_result}{tool_reinforcement}"}
+    )
+    return should_break
+
+
 def main(state, execution_state):
     if state.light_system_prompt:
         system_prompt = system_prompt_builder_light.build_system_prompt(allow_patch=state.allow_patch)
@@ -562,120 +681,11 @@ def main(state, execution_state):
 
                     display_tool_preview(tool_name, tool_args, display_args, target_code)
 
-                    approval = input("Allow this action? (y/n/edit): ").strip().lower()
-                    tool_result, tool_reinforcement = "", ""
-
-                    if approval == 'y':
-                        tool_result, tool_reinforcement, was_mod = execute_tool(tool_name, tool_args, execution_state.is_split_mode)
-                        agent_flags.tool_calls_this_turn += 1
-                        agent_flags.file_was_modified = agent_flags.file_was_modified or was_mod
-                        if was_mod:
-                            agent_flags.run_cmd_needs_rerun = True
-                        elif tool_name == "run_cmd":
-                            agent_flags.run_cmd_needs_rerun = False
-
-                        if was_mod and tool_name in {"write_file", "append_file", "patch_file", "replace_lines"}:
-                            edited_path = tool_args.get("filepath")
-                            if edited_path:
-                                agent_flags.recent_tool_signatures = [
-                                    sig for sig in agent_flags.recent_tool_signatures
-                                    if not (
-                                            sig.startswith(("read_file:", "read_symbol:"))
-                                            and edited_path in sig
-                                    )
-                                ]
-
-                        # Reset awaiting fix flag
-                        if tool_name in ["write_file", "append_file", "patch_file", "replace_lines"] and was_mod:
-                            agent_flags.awaiting_fix = False
-                        # A rejected edit must remain an outstanding repair task.
-                        EDIT_TOOLS = {"write_file", "append_file", "patch_file", "replace_lines"}
-                        EDIT_FAILURE_MARKERS = (
-                            "⚠️ action reverted",
-                            "action failed",
-                            "syntaxerror",
-                            "traceback",
-                            "error:",
-                        )
-
-                        result_lower = str(tool_result).lower()
-                        if (tool_name in EDIT_TOOLS and not was_mod and any(marker in result_lower for marker in EDIT_FAILURE_MARKERS)):
-                            agent_flags.awaiting_fix = True
-                            agent_flags.record_hit(
-                                "edit_failure_requires_repair",
-                                state.track_guardrail_hits
-                            )
-                        print(f"⚙️  Tool execution finished.")
-
-                        # Prune stale reads from history before adding the fresh one ---
-                        prune_stale_reads(state.messages, tool_name, tool_args, tool_result)
-
-                        # Auxiliary output of the tool_result, useful for debugging
-                        MAX_RESULT_PREVIEW = 400
-                        if len(tool_result) > MAX_RESULT_PREVIEW:
-                            preview = tool_result[:MAX_RESULT_PREVIEW]
-                            print(f"   Result ({len(tool_result)} chars, truncated): {preview}...")
-                        else:
-                            print(f"   Result: {tool_result}")
-
-                        # --- catch patch_file execution-time failures before they're silently ignored ---
-                        if tool_name == "patch_file" and "Error" in tool_result:
-                            agent_flags.record_hit("patch_file_execution_failure", state.track_guardrail_hits)
-                            tool_reinforcement += (
-                                f"\n\nSystem Alert: `patch_file` failed — the file was NOT changed. The task is not "
-                                f"complete. Review the error above and retry with a corrected old_content, or switch "
-                                f"to replace_lines."
-                            )
-
-                        # Self-Verification
-                        success, tool_reinforcement = handle_self_verification_and_healing(state, tool_name, tool_args,
-                                                                                           agent_flags, tool_reinforcement, was_mod,
-                                                                                           tool_result)
-                        if not success:
-                            state.messages.append(
-                                {"role": "user", "content": f"Tool Result:\n{tool_result}{tool_reinforcement}"})
-                            break
-
-                        if record_recovery_progress(tool_name, tool_result, was_mod, agent_flags):
-                            print("\n🛡️ [Recovery] Required recovery action succeeded. Consecutive error streak reset.")
-
-                        tool_reinforcement += f"\n\nSystem Alert: Tool executed successfully."
-
-                        tool_reinforcement = manage_tool_response(tool_name, tool_args, tool_result, agent_flags, state, tool_reinforcement)
-
-                        # A successful source edit creates a mandatory read-back requirement.
-                        mark_post_edit_verification_required(
-                            tool_name, tool_args, was_mod, agent_flags, state
-                        )
-
-                        # A successful read of the same file satisfies the read-back requirement.
-                        readback_path = record_post_edit_readback(
-                            tool_name, tool_args, tool_result, agent_flags, state
-                        )
-
-                        if readback_path:
-                            tool_reinforcement += (
-                                "\n\n[Post-edit verification] The saved file has now been read back. "
-                                "Inspect the actual saved implementation above and compare it against "
-                                "the user's original requirements. Do not assume that the intended "
-                                "replacement payload and saved code are necessarily identical. "
-
-                                "If the implementation satisfies the user's requirements, respond "
-                                "with 'Task Complete' in plain text. Do not reproduce the implementation "
-                                "in a Markdown code block, rewrite the file, or make additional changes. "
-
-                                "If you identify a specific defect, make only the necessary targeted "
-                                "correction and verify it again."
-                            )
-
-                    elif approval == 'edit':
-                        tool_result = f"User denied and provided feedback: {input('Feedback: ')}"
-                    else:
-                        tool_result = "User denied permission."
-                        print("🛑 Action blocked.")
-
-                    state.messages.append(
-                        {"role": "user", "content": f"Tool Execution Result:\n{tool_result}{tool_reinforcement}"})
+                    should_break = handle_tool_approval_and_execution(
+                        state, execution_state, agent_flags, tool_name, tool_args
+                    )
+                    if should_break:
+                        break
 
                 # potential recovery from misformatted JSONs
                 except json.JSONDecodeError as e:
