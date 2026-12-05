@@ -219,6 +219,31 @@ def validate_and_prepare_tool_call(
     return TurnStatus.OK, tool_args  # Tool is ready to execute
 
 
+def handle_repeated_non_tool_response(response_content, last_non_tool_text, repeated_non_tool_turns, agent_flags, state):
+    """Checks if the agent is repeating identical non-tool responses."""
+    normalized_text = (response_content or "").strip()
+    if normalized_text and normalized_text == last_non_tool_text:
+        repeated_non_tool_turns += 1
+        if repeated_non_tool_turns >= 2:
+            print(
+                "🛑 [Circuit Breaker] Agent repeating identical non-tool response. Forcing turn end.")
+            return TurnStatus.END_TURN, repeated_non_tool_turns
+        agent_flags.record_hit("repeated_non_tool_response", state.track_guardrail_hits)
+        state.messages.append({
+            "role": "user",
+            "content": (
+                "System Alert: You repeated the same response without calling a tool. "
+                "Either emit a valid tool call now or finish the turn."
+            )
+        })
+        return TurnStatus.TRY_AGAIN, repeated_non_tool_turns
+    last_non_tool_text = normalized_text
+    repeated_non_tool_turns = 0
+
+    # No issue found
+    return TurnStatus.OK, last_non_tool_text, repeated_non_tool_turns
+
+
 def main(state, execution_state):
     if state.light_system_prompt:
         system_prompt = system_prompt_builder_light.build_system_prompt(allow_patch=state.allow_patch)
@@ -296,24 +321,13 @@ def main(state, execution_state):
                         repeated_non_tool_turns = 0
 
                     if not tool_request:
-                        normalized_text = (response_content or "").strip()
-                        if normalized_text and normalized_text == last_non_tool_text:
-                            repeated_non_tool_turns += 1
-                            if repeated_non_tool_turns >= 2:
-                                print(
-                                    "🛑 [Circuit Breaker] Agent repeating identical non-tool response. Forcing turn end.")
-                                break
-                            agent_flags.record_hit("repeated_non_tool_response", state.track_guardrail_hits)
-                            state.messages.append({
-                                "role": "user",
-                                "content": (
-                                    "System Alert: You repeated the same response without calling a tool. "
-                                    "Either emit a valid tool call now or finish the turn."
-                                )
-                            })
+                        turn_status, last_non_tool_text, repeated_non_tool_turns = handle_repeated_non_tool_response(
+                            response_content, last_non_tool_text, repeated_non_tool_turns, agent_flags, state
+                        )
+                        if turn_status == TurnStatus.TRY_AGAIN:
                             continue
-                        last_non_tool_text = normalized_text
-                        repeated_non_tool_turns = 0
+                        if turn_status == TurnStatus.END_TURN:
+                            break
 
                         # >>> Universal Completion Circuit Breaker <<<
                         is_completion_claim = "task complete" in response_content.lower()
