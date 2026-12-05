@@ -443,7 +443,6 @@ def main(state, execution_state):
                     turn_status, prepared_tool_args = validate_and_prepare_tool_call(
                         tool_name, tool_args, state, agent_flags, content_key
                     )
-
                     if turn_status == TurnStatus.END_TURN:
                         break
                     elif turn_status == TurnStatus.TRY_AGAIN:
