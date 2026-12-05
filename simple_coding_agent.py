@@ -364,6 +364,36 @@ def handle_completion_block(state, agent_flags):
     return False
 
 
+def handle_pre_flight_validation(tool_name, response_content, agent_flags, state, is_truncated):
+    if tool_name in ["read_file", "run_cmd"] and "<payload>" in response_content:
+        agent_flags.record_hit("payload_on_wrong_tool", state.track_guardrail_hits)
+        state.messages.append({"role": "user",
+                               "content": f"System Alert: Tool `{tool_name}` does NOT accept <payload> blocks. Retry with ONLY the JSON block."})
+        return True
+
+    if is_truncated and tool_name == "write_file":
+        raise json.JSONDecodeError("Incomplete payload due to context limit.", "", 0)
+    return False
+
+
+def display_tool_preview(tool_name: str, tool_args: dict, display_args: dict, target_code: str) -> None:
+    if tool_name in ["write_file", "append_file", "patch_file", "replace_lines"]:
+        display_filepath = display_args.get('filepath', tool_args.get('filepath'))
+        if tool_name == "patch_file":
+            old_snip = tool_args.get('old_content', '')
+            print(f"Target: {display_filepath}\n--- Replacing ---\n{old_snip}\n--- With ---\n{target_code}\n" + "-" * 20)
+        else:
+            line_count = target_code.count('\n') + 1 if target_code else 0
+            MAX_PREVIEW_CHARS = 5000
+            if len(target_code) > MAX_PREVIEW_CHARS:
+                shown = target_code[:MAX_PREVIEW_CHARS]
+                print(f"Target: {display_filepath} ({line_count} lines, showing first {MAX_PREVIEW_CHARS} chars)\n" + "-" * 20 + f"\n{shown}\n...\n" + "-" * 20)
+            else:
+                print(f"Target: {display_filepath} ({line_count} lines)\n" + "-" * 20 + f"\n{target_code}\n" + "-" * 20)
+    else:
+        print(f"Arguments: {display_args}")
+
+
 def main(state, execution_state):
     if state.light_system_prompt:
         system_prompt = system_prompt_builder_light.build_system_prompt(allow_patch=state.allow_patch)
@@ -505,15 +535,8 @@ def main(state, execution_state):
                     if turn_status == TurnStatus.END_TURN:
                         break
 
-                    # --- PRE-FLIGHT VALIDATION & GUARDRAILS ---
-                    if tool_name in ["read_file", "run_cmd"] and "<payload>" in response_content:
-                        agent_flags.record_hit("payload_on_wrong_tool", state.track_guardrail_hits)
-                        state.messages.append({"role": "user",
-                                         "content": f"System Alert: Tool `{tool_name}` does NOT accept <payload> blocks. Retry with ONLY the JSON block."})
+                    if handle_pre_flight_validation(tool_name, response_content, agent_flags, state, is_truncated):
                         continue
-
-                    if is_truncated and tool_name == "write_file":
-                        raise json.JSONDecodeError("Incomplete payload due to context limit.", "", 0)
 
                     content_key = get_content_key(tool_name)
 
@@ -537,21 +560,7 @@ def main(state, execution_state):
                     elif turn_status == TurnStatus.TRY_AGAIN:
                         continue
 
-                    if tool_name in ["write_file", "append_file", "patch_file", "replace_lines"]:
-                        display_filepath = display_args.get('filepath', tool_args.get('filepath'))
-                        if tool_name == "patch_file":
-                            old_snip = tool_args.get('old_content', '')
-                            print(f"Target: {display_filepath}\n--- Replacing ---\n{old_snip}\n--- With ---\n{target_code}\n" + "-" * 20)
-                        else:
-                            line_count = target_code.count('\n') + 1 if target_code else 0
-                            MAX_PREVIEW_CHARS = 5000
-                            if len(target_code) > MAX_PREVIEW_CHARS:
-                                shown = target_code[:MAX_PREVIEW_CHARS]
-                                print(f"Target: {display_filepath} ({line_count} lines, showing first {MAX_PREVIEW_CHARS} chars)\n" + "-" * 20 + f"\n{shown}\n...\n" + "-" * 20)
-                            else:
-                                print(f"Target: {display_filepath} ({line_count} lines)\n" + "-" * 20 + f"\n{target_code}\n" + "-" * 20)
-                    else:
-                        print(f"Arguments: {display_args}")
+                    display_tool_preview(tool_name, tool_args, display_args, target_code)
 
                     approval = input("Allow this action? (y/n/edit): ").strip().lower()
                     tool_result, tool_reinforcement = "", ""
