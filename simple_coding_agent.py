@@ -278,6 +278,76 @@ def handle_premature_completion(response_content, state, agent_flags):
     return TurnStatus.OK
 
 
+def handle_pre_flight_linter_guardrail(tool_name, tool_args, agent_flags, state, target_code):
+    """
+    Performs pre-flight linting validation on Python files before write operations.
+    This guardrail intercepts malformed code attempts by checking syntax and imports using the native linter
+    BEFORE writing to disk.
+    """
+    if tool_name == "write_file" and tool_args.get("filepath", "").endswith(".py"):
+        from coding_agent.native_linter import check_python_syntax_and_imports
+
+        filepath_abs = tool_args.get("filepath")
+        lint_error = check_python_syntax_and_imports(
+            filepath=filepath_abs,
+            workspace_dir=state.session_cwd,
+            source_code=target_code
+        )
+
+        if lint_error:
+            agent_flags.record_hit("linter_pre_flight_failure", state.track_guardrail_hits)
+            agent_flags.consecutive_errors += 1
+            filename = os.path.basename(filepath_abs)
+
+            print(f"\n❌ [Pre-Flight Guardrail] Blocked malformed code for {filename}.")
+
+            if agent_flags.consecutive_errors >= 3:
+                print("🛑 [Circuit Breaker] Agent stuck. Forcing task abort.")
+                agent_flags.consecutive_errors = 0
+                state.messages.append({
+                    "role": "user",
+                    "content": (
+                        f"System Alert: You have failed to write valid code for `{filename}` 3 times in a row. "
+                        "The circuit breaker has triggered. DO NOT ATTEMPT TO WRITE THIS FILE AGAIN. "
+                        "Respond in plain text explaining what part of the logic you are struggling with."
+                    )
+                })
+                return TurnStatus.END_TURN
+
+            if state.messages and state.messages[-1].get("role") == "assistant":
+                original_content = state.messages[-1].get("content", "")
+                import re
+                cleaned_content = re.sub(r"```python\n.*?\n```", "[Code block redacted to save tokens]",
+                                         original_content, flags=re.DOTALL)
+                state.messages[-1]["content"] = (
+                    f"{cleaned_content}\n\n"
+                    f"[System Note: The tool call payload for {filename} was intercepted by the linter. See error below.]"
+                )
+
+            for msg in reversed(state.messages[:-1]):
+                if msg.get("role") == "user" and "Pre-flight linting failed" in msg.get("content", ""):
+                    msg["content"] = f"[Previous Linter Error for {filename} scrubbed to save tokens]"
+
+            state.messages.append({
+                "role": "user",
+                "content": (
+                    f"System Alert: Pre-flight linting failed for `{filename}`.\n"
+                    f"The file was NOT saved to disk.\n\n"
+                    f"LINTER ERROR:\n{lint_error}\n\n"
+                    f"YOUR FULL ATTEMPT:\n"
+                    f"```python\n{target_code}\n```\n\n"
+                    f"ACTION REQUIRED:\n"
+                    f"1. Review the linter error. If it is a NameError or AttributeError, verify you are using correct function/variable names.\n"
+                    f"2. Match line numbers in the error to your code above, and apply the fix.\n"
+                    f"3. Issue a new `write_file` tool call containing the ENTIRE, corrected file.\n"
+                    f"4. CRITICAL: Do NOT output placeholders like `...`. Provide the full working file."
+                )
+            })
+            return TurnStatus.TRY_AGAIN
+
+    return TurnStatus.OK
+
+
 def main(state, execution_state):
     if state.light_system_prompt:
         system_prompt = system_prompt_builder_light.build_system_prompt(allow_patch=state.allow_patch)
@@ -455,67 +525,11 @@ def main(state, execution_state):
                     display_args = format_tool_args_for_display(state, tool_args)
                     target_code = tool_args.get(content_key, '')
 
-                    # >>> PRE-FLIGHT LINTER GUARDRAIL (SMART REDACTION) <<<
-                    if tool_name == "write_file" and tool_args.get("filepath", "").endswith(".py"):
-                        from coding_agent.native_linter import check_python_syntax_and_imports
-
-                        filepath_abs = tool_args.get("filepath")
-                        lint_error = check_python_syntax_and_imports(
-                            filepath=filepath_abs,
-                            workspace_dir=state.session_cwd,
-                            source_code=target_code
-                        )
-
-                        if lint_error:
-                            agent_flags.record_hit("linter_pre_flight_failure", state.track_guardrail_hits)
-                            agent_flags.consecutive_errors += 1
-                            filename = os.path.basename(filepath_abs)
-
-                            print(f"\n❌ [Pre-Flight Guardrail] Blocked malformed code for {filename}.")
-
-                            if agent_flags.consecutive_errors >= 3:
-                                print("🛑 [Circuit Breaker] Agent stuck. Forcing task abort.")
-                                agent_flags.consecutive_errors = 0
-                                state.messages.append({
-                                    "role": "user",
-                                    "content": (
-                                        f"System Alert: You have failed to write valid code for `{filename}` 3 times in a row. "
-                                        "The circuit breaker has triggered. DO NOT ATTEMPT TO WRITE THIS FILE AGAIN. "
-                                        "Respond in plain text explaining what part of the logic you are struggling with."
-                                    )
-                                })
-                                break
-
-                            if state.messages and state.messages[-1].get("role") == "assistant":
-                                original_content = state.messages[-1].get("content", "")
-                                import re
-                                cleaned_content = re.sub(r"```python\n.*?\n```", "[Code block redacted to save tokens]",
-                                                         original_content, flags=re.DOTALL)
-                                state.messages[-1]["content"] = (
-                                    f"{cleaned_content}\n\n"
-                                    f"[System Note: The tool call payload for {filename} was intercepted by the linter. See error below.]"
-                                )
-
-                            for msg in reversed(state.messages[:-1]):
-                                if msg.get("role") == "user" and "Pre-flight linting failed" in msg.get("content", ""):
-                                    msg["content"] = f"[Previous Linter Error for {filename} scrubbed to save tokens]"
-
-                            state.messages.append({
-                                "role": "user",
-                                "content": (
-                                    f"System Alert: Pre-flight linting failed for `{filename}`.\n"
-                                    f"The file was NOT saved to disk.\n\n"
-                                    f"LINTER ERROR:\n{lint_error}\n\n"
-                                    f"YOUR FULL ATTEMPT:\n"
-                                    f"```python\n{target_code}\n```\n\n"
-                                    f"ACTION REQUIRED:\n"
-                                    f"1. Review the linter error. If it is a NameError or AttributeError, verify you are using correct function/variable names.\n"
-                                    f"2. Match line numbers in the error to your code above, and apply the fix.\n"
-                                    f"3. Issue a new `write_file` tool call containing the ENTIRE, corrected file.\n"
-                                    f"4. CRITICAL: Do NOT output placeholders like `...`. Provide the full working file."
-                                )
-                            })
-                            continue
+                    turn_status = handle_pre_flight_linter_guardrail(tool_name, tool_args, agent_flags, state, target_code)
+                    if turn_status == TurnStatus.END_TURN:
+                        break
+                    elif turn_status == TurnStatus.TRY_AGAIN:
+                        continue
 
                     if tool_name in ["write_file", "append_file", "patch_file", "replace_lines"]:
                         display_filepath = display_args.get('filepath', tool_args.get('filepath'))
