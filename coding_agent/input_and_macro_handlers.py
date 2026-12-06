@@ -8,7 +8,7 @@ from common.guardrail_tools import is_pure_load_request, is_pure_load_or_inspect
 from coding_agent.readme_tools.readme_helper import get_repo_structure, gather_readme_context
 from coding_agent.requirements_tools import generate_requirements_native
 
-from coding_agent.guardrails.detectors import is_file_copy_request
+from coding_agent.guardrails.detectors import is_file_copy_request, is_insert_or_append_at_location_request
 from coding_agent.guardrails.execution_guardrails.read_guards import inject_pure_load_request_nudge, inject_pure_load_or_inspect_request_nudge
 from coding_agent.guardrails.tools import verify_sandbox_health
 from coding_agent.readme_tools import hidden_readme_prompt_builder
@@ -56,6 +56,26 @@ def handle_user_input(state, user_input, system_prompt):
                 '{"name": "run_cmd", "args": {"command": "python -c \\"import shutil; shutil.copy(\'test_data/invcalc.py\', \'test_data/invcalc_extended.py\')\\""}}\n'
                 '```\n\n'
                 "Use Python (`python -c \"import shutil; shutil.copy(...)\"`) for cross-platform reliability across Windows, macOS, and Linux."
+            )
+        })
+        return False
+
+    if is_insert_or_append_at_location_request(user_input):
+        state.messages.append({
+            "role": "user",
+            "content": (
+                "System Alert: Code insertion, placement, or function-extraction request detected.\n\n"
+                f"User said: '{user_input}'\n\n"
+                "Follow this sequence carefully:\n"
+                "1. If you have not recently read the target file with exact line numbers, call `read_file` first "
+                "to verify exact line numbers and surrounding context.\n"
+                "2. Remember `append_file` `start_line` is the 1-indexed line number AFTER which the new content "
+                "is inserted (use -1 to append at the end of the file).\n"
+                "3. When extracting a function during refactoring: first read the code to extract, insert/define "
+                "the new function cleanly using `append_file` (with `start_line`) or `replace_lines`, and then "
+                "update the original call site.\n"
+                "4. Keep the JSON payload minified on a single line inside `<tool_call>...</tool_call>` with properly "
+                "escaped newlines (`\\n`) and quotes (`\\\"`)."
             )
         })
         return False

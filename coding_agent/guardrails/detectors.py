@@ -41,7 +41,7 @@ def should_route_to_reasoner(prompt: str) -> tuple[bool, str]:
         r"\bstate machine\b",
         r"\bdesign pattern\b"
     ]
-    has_architecture_intent = any(bool(re.search(kw, prompt_lower)) for kw in architectural_keywords)
+    # has_architecture_intent = any(bool(re.search(kw, prompt_lower)) for kw in architectural_keywords)
     has_architecture_intent = any(kw in prompt_lower for kw in architectural_keywords)
 
     # C. Vague umbrella requests (Test 4 pattern)
@@ -104,3 +104,22 @@ def should_route_to_reasoner(prompt: str) -> tuple[bool, str]:
 
     # --- 3. DEFAULT (Route to 7B-Coder) ---
     return False, "Default: High-density, compiler-friendly prompt or command execution; routing to 7B-Coder."
+
+
+def is_insert_or_append_at_location_request(user_input: str) -> bool:
+    """
+    Detects requests to insert, add, or append code at a specific line or position,
+    including function extraction/placement requests.
+    """
+    if not user_input:
+        return False
+
+    text = user_input.lower()
+
+    location_patterns = [
+        r"\b(insert|add|append|place|put|inject)\b.*\b(at|on|before|after)\s+(line|lines)\s+\d+",
+        r"\b(insert|add|append|place|put)\b.*\b(after|before)\s+(def|class|function|method|import|block)\b",
+        r"\bappend\b.*\b(to|in|at)\b.*\b(line|end of|top of|bottom of)\b",
+        r"\bextract\b.*\b(function|helper|method)\b",
+    ]
+    return any(re.search(pattern, text) for pattern in location_patterns)
