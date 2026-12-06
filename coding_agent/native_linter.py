@@ -173,6 +173,17 @@ class DependencyChecker(ast.NodeVisitor):
                 local_vars.add(n.name)
                 # Do not bleed into nested class body
 
+            def visit_Import(self, n):
+                for alias in n.names:
+                    local_vars.add(
+                        alias.asname or alias.name.split('.')[0]
+                    )
+
+            def visit_ImportFrom(self, n):
+                for alias in n.names:
+                    if alias.name != '*':
+                        local_vars.add(alias.asname or alias.name)
+
         for stmt in getattr(node, 'body', []):
             LocalVisitor().visit(stmt)
         return local_vars
