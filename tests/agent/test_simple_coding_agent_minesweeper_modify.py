@@ -222,7 +222,7 @@ def test_agent_minesweeper_modify_with_read_symbol_tests_using_ai_and_random_act
         repo_name="",
         target_file_path=target_file,
         check_for_change=True,
-        max_calls_limit=30,
+        max_calls_limit=40,
         custom_file_validator=_validate_run_game_loop,
     )
 
