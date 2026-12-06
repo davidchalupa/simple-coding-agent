@@ -118,8 +118,9 @@ def is_insert_or_append_at_location_request(user_input: str) -> bool:
 
     location_patterns = [
         r"\b(insert|add|append|place|put|inject)\b.*\b(at|on|before|after)\s+(line|lines)\s+\d+",
+        r"\b(insert|add|append|place|put|inject)\b.*\bline\s+\d+\b",
         r"\b(insert|add|append|place|put)\b.*\b(after|before)\s+(def|class|function|method|import|block)\b",
         r"\bappend\b.*\b(to|in|at)\b.*\b(line|end of|top of|bottom of)\b",
-        r"\bextract\b.*\b(function|helper|method)\b",
+        r"\b(extract|refactor)\b.*\b(function|helper|method)\b",
     ]
     return any(re.search(pattern, text) for pattern in location_patterns)
