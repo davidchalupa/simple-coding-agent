@@ -24,11 +24,17 @@ def should_route_to_reasoner(prompt: str) -> tuple[bool, str]:
     # --- 1. DETECTORS & SIGNALS ---
 
     # A. Tracebacks, test failure logs, or stdout validation errors
-    has_diagnostic_logs = bool(re.search(
-        r'(traceback \(most recent call last\)|file "[^"]+", line \d+|FAILED:|assertionerror|stack trace)',
-        prompt,
-        re.IGNORECASE
-    ))
+    # has_diagnostic_logs = bool(re.search(
+    #     r'(traceback \(most recent call last\)|file "[^"]+", line \d+|FAILED:|assertionerror|stack trace)',
+    #     prompt,
+    #     re.IGNORECASE
+    # ))
+    has_diagnostic_logs = bool(
+        re.search(
+            r'(traceback \(most recent call last\)|file "[^"]+", line \d+|assertionerror|stack trace)',
+            prompt_lower,
+        )
+    )
 
     # B. Architectural / structural refactoring intent (using word boundaries to avoid matching 'architectural')
     architectural_keywords = [
@@ -76,10 +82,24 @@ def should_route_to_reasoner(prompt: str) -> tuple[bool, str]:
         prompt_lower
     ))
 
+    # Very narrow carve-out: explicit single-function extraction with a concrete placement target can stay on
+    # Coder model unless logs or broader structural keywords are present.
+    is_bounded_function_extraction = (not has_diagnostic_logs and not any(term in prompt_lower
+        for term in (
+            "architect", "architecture", "decouple", "restructure", "redesign", "state machine", "design pattern",
+        )
+    )
+        and bool(re.search(r"\b(extract|refactor)\b.*\b(into a|into its own)\s+(function|helper)\b", prompt_lower))
+        and bool(re.search(r"\bline\s+\d+\b|\b(before|after)\s+[a-z_][a-z0-9_]*\(\)", prompt_lower))
+    )
+
     # --- 2. DECISION GATING ---
 
     if has_diagnostic_logs:
         return True, "Reasoner Trigger: Traceback or test failure log detected."
+
+    if is_bounded_function_extraction:
+        return False, "Default: Bounded function extraction with explicit target location; routing to 7B-Coder."
 
     if has_architecture_intent:
         return True, "Reasoner Trigger: Architectural or refactoring intent detected."
