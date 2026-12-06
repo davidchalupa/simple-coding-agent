@@ -295,3 +295,26 @@ def test_append_file_raw_newline_with_backslash_quote_escapes():
     assert result["args"]["filepath"] == "simple_coding_agent.py"
     assert result["args"]["content"] == expected_content
     compile(result["args"]["content"], "<test_append_file_raw_nl>", "exec")
+
+def test_append_file_fallback_preserves_start_line():
+    # Invalid JSON escape (\') forces the fallback parser.
+    # start_line must survive fallback argument extraction.
+    tool_json = (
+        '{"name":"append_file","args":{'
+        '"filepath":"simple_coding_agent.py",'
+        '"start_line":516,'
+        '"note":"bad \\\' escape",'
+        '"content":"def helper():\\n'
+        '    return 42\\n"'
+        '}}'
+    )
+
+    result = parse_robust_tool_call(tool_json, tool_json)
+
+    assert result["name"] == "append_file"
+    assert result["args"]["filepath"] == "simple_coding_agent.py"
+    assert result["args"]["start_line"] == 516
+    assert result["args"]["content"] == (
+        "def helper():\n"
+        "    return 42\n"
+    )
