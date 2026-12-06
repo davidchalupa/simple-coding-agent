@@ -266,36 +266,6 @@ def test_append_file_handle_json_decode_error_with_backslash_quote_escapes():
     assert result["args"]["content"] == expected_content
     compile(result["args"]["content"], "<test_append_file>", "exec")
 
-def test_append_file_raw_newline_with_backslash_quote_escapes():
-    tool_json = (
-        '{"name":"append_file","args":{'
-        '"filepath":"simple_coding_agent.py",'
-        '"content":"\\n\\ndef handle_json_decode_error(state, agent_flags, e):\\n'
-        '    print(f\\"\n❌ [Parser Interceptor] Caught JSON error\\")\\n'
-        '    error_msg = (\\n'
-        '        f\\"Hint: cannot use \\\\\\\\\' or \\\\\\\\\\\\\\\'.\\"\\n'
-        '    )\\n'
-        '    return TurnStatus.TRY_AGAIN\\n"'
-        '}}'
-    )
-
-    expected_content = (
-        "\n\n"
-        "def handle_json_decode_error(state, agent_flags, e):\n"
-        '    print(f"\n❌ [Parser Interceptor] Caught JSON error")\n'
-        "    error_msg = (\n"
-        '        f"Hint: cannot use \\\\\\\\\' or \\\\\\\\\\\\\\\\\'."\n'
-        "    )\n"
-        "    return TurnStatus.TRY_AGAIN\n"
-    )
-
-    result = parse_robust_tool_call(tool_json, tool_json)
-
-    assert result["name"] == "append_file"
-    assert result["args"]["filepath"] == "simple_coding_agent.py"
-    assert result["args"]["content"] == expected_content
-    compile(result["args"]["content"], "<test_append_file_raw_nl>", "exec")
-
 def test_append_file_fallback_preserves_start_line():
     # Invalid JSON escape (\') forces the fallback parser.
     # start_line must survive fallback argument extraction.
@@ -318,3 +288,60 @@ def test_append_file_fallback_preserves_start_line():
         "def helper():\n"
         "    return 42\n"
     )
+
+def test_append_file_raw_newline_with_backslash_quote_escapes():
+    import json
+
+    # Reproduction of the actual append_file payload from the execution log.
+    # Do not normalize, re-encode, or otherwise modify this fixture.
+    tool_json = r'''{
+        "name": "append_file",
+        "args": {
+            "filepath": "simple_coding_agent.py",
+            "content": "\n\ndef handle_json_decode_error(state, agent_flags, e):\n    agent_flags.record_hit(\"json_decode_error\", state.track_guardrail_hits)\n    print(f\"\\n❌ [Parser Interceptor] Caught JSON error, feeding back to agent...\")\n    error_msg = (\n        f\"⚠️ ACTION FAILED: Your tool call was NOT executed because the JSON is invalid.\\n\"\n        f\"JSON Error: {str(e)}\\n\\n\"\n        f\"Hint: In JSON, you cannot escape single quotes like \\\\\'. To put a literal backslash \"\n        \"and a quote in Python code via JSON, you must double-escape the backslash: \\\\\\\\', \"\n        f\"or avoid illegal JSON escape sequences. Please fix your JSON and try again.\"\n    )\n    error_msg += (\n        \"\\n\\nDo NOT explain this error in prose. Do NOT tell the user to run any command \"\n        \"manually — you have a `run_cmd` tool for that and must use it yourself. \"\n        \"Immediately retry with a single corrected {...} block \"\n        \"and nothing else.\"\n    )\n    state.messages.append({\"role\": \"user\", \"content\": error_msg})\n\n    agent_flags.consecutive_errors += 1\n    if agent_flags.consecutive_errors >= 3:\n        print(\"🛑 [Circuit Breaker] Agent stuck in JSON formatting loop. Forcing exit.\")\n        return TurnStatus.END_TURN\n\n    return TurnStatus.TRY_AGAIN",
+            "start_line": 516
+        }
+    }'''
+
+    expected_content = r'''
+
+def handle_json_decode_error(state, agent_flags, e):
+    agent_flags.record_hit("json_decode_error", state.track_guardrail_hits)
+    print(f"\n❌ [Parser Interceptor] Caught JSON error, feeding back to agent...")
+    error_msg = (
+        f"⚠️ ACTION FAILED: Your tool call was NOT executed because the JSON is invalid.\n"
+        f"JSON Error: {str(e)}\n\n"
+        f"Hint: In JSON, you cannot escape single quotes like \\'. To put a literal backslash "
+        "and a quote in Python code via JSON, you must double-escape the backslash: \\\\', "
+        f"or avoid illegal JSON escape sequences. Please fix your JSON and try again."
+    )
+    error_msg += (
+        "\n\nDo NOT explain this error in prose. Do NOT tell the user to run any command "
+        "manually — you have a `run_cmd` tool for that and must use it yourself. "
+        "Immediately retry with a single corrected {...} block "
+        "and nothing else."
+    )
+    state.messages.append({"role": "user", "content": error_msg})
+
+    agent_flags.consecutive_errors += 1
+    if agent_flags.consecutive_errors >= 3:
+        print("🛑 [Circuit Breaker] Agent stuck in JSON formatting loop. Forcing exit.")
+        return TurnStatus.END_TURN
+
+    return TurnStatus.TRY_AGAIN'''
+
+    # Verify that this fixture genuinely requires the fallback parser.
+    with pytest.raises(json.JSONDecodeError):
+        json.loads(tool_json, strict=False)
+
+    result = parse_robust_tool_call(tool_json, tool_json)
+
+    assert result["name"] == "append_file"
+    assert result["args"]["filepath"] == "simple_coding_agent.py"
+
+    # Structural newlines must be actual newlines.
+    # Escaped newlines inside Python string literals must remain escaped.
+    assert result["args"]["content"] == expected_content
+
+    # The reconstructed source must be valid Python.
+    compile(result["args"]["content"], "<test_append_file_raw_nl>", "exec")
