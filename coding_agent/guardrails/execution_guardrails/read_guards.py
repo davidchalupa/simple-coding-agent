@@ -6,7 +6,8 @@ from coding_agent.guardrails.tools import looks_like_unapplied_code_change
 def check_and_handle_unread_replace_lines(tool_name, tool_args, state, agent_flags):
     """
     Prevents replace_lines from executing if the file was not inspected
-    in recent turns via read_file or read_symbol.
+    in recent turns via read_file or read_symbol, or if an edit on the file
+    failed/reverted since the most recent read.
     """
     if tool_name != "replace_lines":
         return False
@@ -14,23 +15,43 @@ def check_and_handle_unread_replace_lines(tool_name, tool_args, state, agent_fla
     target_fp = tool_args.get("filepath", "")
     target_filename = os.path.basename(target_fp)
 
-    # Check recent messages for a read_file/read_symbol call on this file
-    recent_messages_threshold = 16
+    recent_messages_threshold = 24
     recent_messages = state.messages[-recent_messages_threshold:]
     file_was_read = False
+    failed_after_read = False
 
-    for msg in recent_messages:
+    for msg in reversed(recent_messages):
         content_str = str(msg.get("content", ""))
+        content_lower = content_str.lower()
 
-        # Check if an assistant message issued a read call for this file
         if msg.get("role") in ("assistant", "model"):
-            if ("read_file" in content_str or "read_symbol" in content_str) and target_filename in content_str:
+            if ("read_file" in content_str or "read_symbol" in content_str) and (
+                target_filename in content_str or (target_fp and target_fp in content_str)
+            ):
                 file_was_read = True
                 break
 
+        if "tool execution result:" in content_lower and (
+            target_filename in content_str or (target_fp and target_fp in content_str)
+        ):
+            if "action reverted" in content_lower or "edit failed" in content_lower or "action failed" in content_lower:
+                failed_after_read = True
+                break
+
+    if failed_after_read:
+        print(f"🛡️  [Guardrail] Blocked replace_lines on '{target_filename}' — edit failed/reverted since last read.")
+        state.messages.append({
+            "role": "user",
+            "content": (
+                f"System Alert: `replace_lines` on '{target_fp}' was BLOCKED because a previous edit "
+                f"failed or was reverted and those lines may not be in the file. Call `read_file` "
+                f"first to inspect the current file before using `replace_lines`."
+            )
+        })
+        return True
+
     if not file_was_read:
         print(f"🛡️  [Guardrail] Blocked replace_lines on '{target_filename}' — file was not read recently.")
-
         state.messages.append({
             "role": "user",
             "content": (
