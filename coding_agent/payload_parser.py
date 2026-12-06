@@ -151,11 +151,22 @@ class EscapeAndPayloadCodec:
         quote_char = None
 
         while i < len(raw):
-            # Collapse invalid JSON-style \' escape only when not preceded by another backslash.
-            if raw.startswith(r"\'", i) and (i == 0 or raw[i - 1] != "\\"):
-                out.append("'")
-                i += 2
-                continue
+            # Collapse invalid JSON-style \' escapes, accounting for
+            # the parity of consecutive preceding backslashes.
+            if raw.startswith(r"\'", i):
+                preceding_backslashes = 0
+                j = i - 1
+
+                while j >= 0 and raw[j] == "\\":
+                    preceding_backslashes += 1
+                    j -= 1
+
+                # An odd-length backslash run before the apostrophe
+                # contains an invalid JSON escape at its final backslash.
+                if preceding_backslashes % 2 == 0:
+                    out.append("'")
+                    i += 2
+                    continue
 
             # Track double-quote state when not inside a single-quoted Python string.
             if raw.startswith(r'\"', i):
