@@ -239,3 +239,29 @@ def test_extract_tool_call_rejects_documentation_example():
     result = extract_tool_call(response)
 
     assert result is None
+
+def test_append_file_handle_json_decode_error_with_backslash_quote_escapes():
+    tool_json = r"""{"name":"append_file","args":{
+        "filepath":"/home/davidc/src/simple-coding-agent/simple_coding_agent.py",
+        "start_line":516,
+        "content":"\n\ndef handle_json_decode_error(state, agent_flags, e):\n    agent_flags.record_hit(\"json_decode_error\", state.track_guardrail_hits)\n    error_msg = (\n        f\"Hint: In JSON, you cannot escape single quotes like \\\\\'. \"\n        \"To put a literal backslash and a quote in Python code via JSON, \"\n        f\"you must double-escape the backslash: \\\\\\\\\'.\"\n    )\n    return TurnStatus.TRY_AGAIN\n"
+    }}"""
+
+    expected_content = """
+
+def handle_json_decode_error(state, agent_flags, e):
+    agent_flags.record_hit("json_decode_error", state.track_guardrail_hits)
+    error_msg = (
+        f"Hint: In JSON, you cannot escape single quotes like \\\\'. "
+        "To put a literal backslash and a quote in Python code via JSON, "
+        f"you must double-escape the backslash: \\\\\\\\'."
+    )
+    return TurnStatus.TRY_AGAIN
+"""
+
+    result = parse_robust_tool_call(tool_json, tool_json)
+
+    assert result["name"] == "append_file"
+    assert result["args"]["start_line"] == 516
+    assert result["args"]["content"] == expected_content
+    compile(result["args"]["content"], "<test_append_file>", "exec")
