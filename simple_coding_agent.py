@@ -513,6 +513,32 @@ def handle_tool_approval_and_execution(state, execution_state, agent_flags, tool
     return should_break
 
 
+def handle_json_decode_error(state, agent_flags, e):
+    agent_flags.record_hit("json_decode_error", state.track_guardrail_hits)
+    print(f"\n❌ [Parser Interceptor] Caught JSON error, feeding back to agent...")
+    error_msg = (
+        f"⚠️ ACTION FAILED: Your tool call was NOT executed because the JSON is invalid.\n"
+        f"JSON Error: {str(e)}\n\n"
+        f"Hint: In JSON, you cannot escape single quotes like \\'. To put a literal backslash "
+        "and a quote in Python code via JSON, you must double-escape the backslash: \\\\', "
+        f"or avoid illegal JSON escape sequences. Please fix your JSON and try again."
+    )
+    error_msg += (
+        "\n\nDo NOT explain this error in prose. Do NOT tell the user to run any command "
+        "manually — you have a `run_cmd` tool for that and must use it yourself. "
+        "Immediately retry with a single corrected {...} block "
+        "and nothing else."
+    )
+    state.messages.append({"role": "user", "content": error_msg})
+
+    agent_flags.consecutive_errors += 1
+    if agent_flags.consecutive_errors >= 3:
+        print("🛑 [Circuit Breaker] Agent stuck in JSON formatting loop. Forcing exit.")
+        return TurnStatus.END_TURN
+
+    return TurnStatus.TRY_AGAIN
+
+
 def main(state, execution_state):
     if state.light_system_prompt:
         system_prompt = system_prompt_builder_light.build_system_prompt(allow_patch=state.allow_patch)
@@ -689,26 +715,9 @@ def main(state, execution_state):
 
                 # potential recovery from misformatted JSONs
                 except json.JSONDecodeError as e:
-                    agent_flags.record_hit("json_decode_error", state.track_guardrail_hits)
-                    print(f"\n❌ [Parser Interceptor] Caught JSON error, feeding back to agent...")
-                    error_msg = (
-                        f"⚠️ ACTION FAILED: Your tool call was NOT executed because the JSON is invalid.\n"
-                        f"JSON Error: {str(e)}\n\n"
-                        f"Hint: In JSON, you cannot escape single quotes like \\'. To put a literal backslash "
-                        f"and a quote in Python code via JSON, you must double-escape the backslash: \\\\', "
-                        f"or avoid illegal JSON escape sequences. Please fix your JSON and try again."
-                    )
-                    error_msg += (
-                        "\n\nDo NOT explain this error in prose. Do NOT tell the user to run any command "
-                        "manually — you have a `run_cmd` tool for that and must use it yourself. "
-                        "Immediately retry with a single corrected <tool_call>{...}</tool_call> block "
-                        "and nothing else."
-                    )
-                    state.messages.append({"role": "user", "content": error_msg})
+                    turn_status = handle_json_decode_error(state, agent_flags, e)
 
-                    agent_flags.consecutive_errors += 1
-                    if agent_flags.consecutive_errors >= 3:
-                        print("🛑 [Circuit Breaker] Agent stuck in JSON formatting loop. Forcing exit.")
+                    if turn_status == TurnStatus.END_TURN:
                         break
 
                     continue  # CRITICAL: 'continue' lets the agent retry instantly
