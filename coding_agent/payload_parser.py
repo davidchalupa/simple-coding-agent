@@ -140,9 +140,8 @@ class EscapeAndPayloadCodec:
         """
         Decode a raw JSON string value for file content while handling model escape quirks.
 
-        Repairs:
-        1. Removes invalid JSON-style escaping of single quotes: \\'
-        2. Distinguishes structural escaped newlines from literal \\n inside Python string literals.
+        Preserves backslash runs before quote delimiters and distinguishes structural
+        escaped newlines from literal \\n inside Python string literals.
         """
         if raw is None:
             return ""
@@ -152,9 +151,8 @@ class EscapeAndPayloadCodec:
         quote_char = None
 
         while i < len(raw):
-            # JSON-level escaped single quote is not a meaningful JSON escape; keep literal '
-            # without changing Python quote state.
-            if raw.startswith(r"\'", i):
+            # Collapse invalid JSON-style \' escape only when not preceded by another backslash.
+            if raw.startswith(r"\'", i) and (i == 0 or raw[i - 1] != "\\"):
                 out.append("'")
                 i += 2
                 continue
@@ -302,10 +300,12 @@ class ToolCallDecoders:
             if raw_new is not None:
                 args["new_content"] = EscapeAndPayloadCodec.decode_string_field(raw_new)
 
-        # Normalize over-escaped double quotes across code/patch content fields.
-        for key in ("content", "old_content", "new_content"):
+        # Normalize over-escaped double quotes on patch fields or fallback-only content.
+        for key in ("old_content", "new_content"):
             if key in args:
                 args[key] = EscapeAndPayloadCodec.clean_over_escaped_quotes(args[key])
+        if "content" in args and raw_content is None:
+            args["content"] = EscapeAndPayloadCodec.clean_over_escaped_quotes(args["content"])
 
     @staticmethod
     def parse_primary_json_call(json_clean: str, raw_content, raw_payload) -> dict:
