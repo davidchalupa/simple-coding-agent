@@ -265,3 +265,33 @@ def test_append_file_handle_json_decode_error_with_backslash_quote_escapes():
     assert result["args"]["filepath"] == "simple_coding_agent.py"
     assert result["args"]["content"] == expected_content
     compile(result["args"]["content"], "<test_append_file>", "exec")
+
+def test_append_file_raw_newline_with_backslash_quote_escapes():
+    tool_json = (
+        '{"name":"append_file","args":{'
+        '"filepath":"simple_coding_agent.py",'
+        '"content":"\\n\\ndef handle_json_decode_error(state, agent_flags, e):\\n'
+        '    print(f\\"\n❌ [Parser Interceptor] Caught JSON error\\")\\n'
+        '    error_msg = (\\n'
+        '        f\\"Hint: cannot use \\\\\\\\\' or \\\\\\\\\\\\\\\'.\\"\\n'
+        '    )\\n'
+        '    return TurnStatus.TRY_AGAIN\\n"'
+        '}}'
+    )
+
+    expected_content = (
+        "\n\n"
+        "def handle_json_decode_error(state, agent_flags, e):\n"
+        '    print(f"\n❌ [Parser Interceptor] Caught JSON error")\n'
+        "    error_msg = (\n"
+        '        f"Hint: cannot use \\\\\\\\\' or \\\\\\\\\\\\\\\\\'."\n'
+        "    )\n"
+        "    return TurnStatus.TRY_AGAIN\n"
+    )
+
+    result = parse_robust_tool_call(tool_json, tool_json)
+
+    assert result["name"] == "append_file"
+    assert result["args"]["filepath"] == "simple_coding_agent.py"
+    assert result["args"]["content"] == expected_content
+    compile(result["args"]["content"], "<test_append_file_raw_nl>", "exec")
