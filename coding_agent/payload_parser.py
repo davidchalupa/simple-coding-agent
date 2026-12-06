@@ -362,8 +362,11 @@ class ToolCallDecoders:
 
         if tool_name in ("write_file", "append_file"):
             fp = re.search(r'"filepath"\s*:\s*"(.*?)"', cleaned)
+            sl = re.search(r'"start_line"\s*:\s*(\d+)', cleaned)
             if fp:
                 args["filepath"] = fp.group(1)
+            if sl:
+                args["start_line"] = int(sl.group(1))
             args["content"] = ToolCallDecoders.resolve_fallback_content(cleaned, raw_payload)
             return args
 
