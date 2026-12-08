@@ -21,7 +21,7 @@ from coding_agent.input_and_macro_handlers import (
     handle_user_input, handle_macros, handle_ast_extraction_interception, handle_sandbox_guardrail
 )
 
-from coding_agent.guardrails.detectors import should_route_to_reasoner
+from coding_agent.guardrails.detectors import should_route_to_reasoner, is_insert_or_append_at_location_request
 from coding_agent.guardrails.execution_guardrails.schema_validation import validate_tool_call
 from coding_agent.guardrails.execution_guardrails.read_guards import check_and_handle_unread_replace_lines
 from coding_agent.guardrails.turn_handlers.completion_guards import handle_empty_generation
@@ -539,6 +539,27 @@ def handle_json_decode_error(state, agent_flags, e):
     return TurnStatus.TRY_AGAIN
 
 
+EDIT_TOOLS = {"write_file", "append_file", "patch_file", "replace_lines"}
+NUDGE_TEXT = (
+    "System Nudge: Apply the requested code change directly with an edit tool "
+    "(`append_file`, `replace_lines`, or `patch_file`). Do not recite existing "
+    "functions or paste full code blocks in your response."
+)
+
+def maybe_nudge_edit_tool(state, agent_flags, user_input):
+    matched = is_insert_or_append_at_location_request(user_input)
+    # print(f"[DEBUG maybe_nudge_edit_tool] matched={matched} modified={getattr(agent_flags, 'file_was_modified', None)} track={getattr(state, 'track_guardrail_hits', None)}")
+    if not matched:
+        return
+    if agent_flags.file_was_modified:
+        return
+    if state.messages and state.messages[-1].get("content") == NUDGE_TEXT:
+        return
+
+    agent_flags.record_hit("edit_tool_nudge", state.track_guardrail_hits)
+    state.messages.append({"role": "user", "content": NUDGE_TEXT})
+
+
 def main(state, execution_state):
     if state.light_system_prompt:
         system_prompt = system_prompt_builder_light.build_system_prompt(allow_patch=state.allow_patch)
@@ -597,6 +618,8 @@ def main(state, execution_state):
                 check_context_guardrail(state.messages, llm, context_window)
 
                 try:
+                    maybe_nudge_edit_tool(state, agent_flags, user_input)
+
                     response_content, is_truncated, interrupted = stream_agent_response(llm, state.messages, context_window)
                     if interrupted:
                         break

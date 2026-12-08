@@ -66,15 +66,12 @@ def handle_user_input(state, user_input, system_prompt):
             "content": (
                 "System Alert: Code insertion, placement, or function-extraction request detected.\n\n"
                 f"User said: '{user_input}'\n\n"
-                "Follow this sequence carefully:\n"
-                "1. If you have not recently read the target file with exact line numbers, call `read_file` first "
-                "to verify exact line numbers and surrounding context.\n"
-                "2. Remember `append_file` `start_line` is the 1-indexed line number AFTER which the new content "
-                "is inserted (use -1 to append at the end of the file).\n"
-                "3. When extracting a function during refactoring: first read the code to extract, insert/define "
-                "the new function cleanly using `append_file` (with `start_line`) or `replace_lines`, and then "
-                "update the original call site.\n"
-                "4. Keep the JSON payload minified on a single line inside `<tool_call>...</tool_call>` with properly "
+                "CRITICAL RULES:\n"
+                "- NEVER use `write_file` on an existing file. Rewriting an existing file risks truncating code.\n"
+                "- Use `append_file` (with `start_line`, the 1-indexed line AFTER which content is inserted; `-1` for end of file) "
+                "to insert the new function, and `replace_lines` or `patch_file` to update the call site.\n"
+                "- Only call `read_file` if you do not already have the exact target lines and line numbers in context.\n"
+                "- Keep the JSON payload minified on a single line inside `<tool_call>...</tool_call>` with properly "
                 "escaped newlines (`\\n`) and quotes (`\\\"`)."
             )
         })
