@@ -571,13 +571,19 @@ def switch_back_to_primary_model(state, switcher, active_model_key, llm, context
     return llm, context_window
 
 
+def display_guardrail_tally(state, agent_flags):
+    """Print the per-turn guardrail tally, if tracking is enabled and anything fired."""
+    if state.track_guardrail_hits and agent_flags.guardrail_hits:
+        total = sum(agent_flags.guardrail_hits.values())
+        print(f"📊 [Guardrail Tally] total={total} | {agent_flags.guardrail_hits}")
+
+
 def main(state, execution_state):
     if state.light_system_prompt:
         system_prompt = system_prompt_builder_light.build_system_prompt(allow_patch=state.allow_patch)
     else:
         system_prompt = system_prompt_builder.build_system_prompt(allow_patch=state.allow_patch)
 
-    # Initialize ModelSwitcher
     switcher = ModelSwitcher(state.kv_quantization_type, state.models_dir)
     llm, context_window = switcher.load(state.primary_model_key)
 
@@ -727,7 +733,6 @@ def main(state, execution_state):
                     elif turn_status == TurnStatus.TRY_AGAIN:
                         continue
 
-                    # --- EXECUTION ---
                     print(f"\n⚠️  AGENT REQUESTS EXECUTION: {tool_name}")
 
                     display_args = format_tool_args_for_display(state, tool_args)
@@ -765,10 +770,7 @@ def main(state, execution_state):
 
             render_token_footer(state.messages, llm, context_window)
 
-        # print the per-turn guardrail tally, if tracking is enabled and anything fired
-        if state.track_guardrail_hits and agent_flags.guardrail_hits:
-            total = sum(agent_flags.guardrail_hits.values())
-            print(f"📊 [Guardrail Tally] total={total} | {agent_flags.guardrail_hits}")
+        display_guardrail_tally(state, agent_flags)
 
 
 if __name__ == "__main__":
