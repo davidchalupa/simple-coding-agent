@@ -560,6 +560,17 @@ def maybe_nudge_edit_tool(state, agent_flags, user_input):
     state.messages.append({"role": "user", "content": NUDGE_TEXT})
 
 
+def switch_back_to_primary_model(state, switcher, active_model_key, llm, context_window):
+    """Post-turn: switch back to primary coder model if reasoner was used."""
+    if active_model_key != state.primary_model_key:
+        try:
+            llm, context_window = switcher.load(state.primary_model_key)
+            print(f"\n💻 [Router] Turn complete. Switched back to primary coder model.")
+        except Exception as e:
+            print(f"\n⚠️ Failed to switch back to primary coder model: {e}")
+    return llm, context_window
+
+
 def main(state, execution_state):
     if state.light_system_prompt:
         system_prompt = system_prompt_builder_light.build_system_prompt(allow_patch=state.allow_patch)
@@ -750,17 +761,11 @@ def main(state, execution_state):
                     break
 
         finally:
-            # === POST-TURN: Switch back to primary coder model if reasoner was used ===
-            if active_model_key != state.primary_model_key:
-                try:
-                    llm, context_window = switcher.load(state.primary_model_key)
-                    print(f"\n💻 [Router] Turn complete. Switched back to primary coder model.")
-                except Exception as e:
-                    print(f"\n⚠️ Failed to switch back to primary coder model: {e}")
+            llm, context_window = switch_back_to_primary_model(state, switcher, active_model_key, llm, context_window)
 
             render_token_footer(state.messages, llm, context_window)
 
-        # --- Print the per-turn guardrail tally, if tracking is enabled and anything fired ---
+        # print the per-turn guardrail tally, if tracking is enabled and anything fired
         if state.track_guardrail_hits and agent_flags.guardrail_hits:
             total = sum(agent_flags.guardrail_hits.values())
             print(f"📊 [Guardrail Tally] total={total} | {agent_flags.guardrail_hits}")
