@@ -134,4 +134,11 @@ MODEL_REGISTRY = {
         "max_context": 16384,
         "gpu_layers": [-1, 32, 24, 16],  # try full, then progressively more CPU spillover
     },
+    "seed-coder-8b-q5km": {
+        "filename": "Seed-Coder-8B-Instruct-Q5_K_M.gguf",
+        "display_name": "Seed-Coder 8B Instruct (Q5_K_M)",
+        "chat_format": "chatml",
+        "max_context": 32768,
+        "gpu_layers": -1,  # -1 attempts to offload entirely to GPU
+    },
 }

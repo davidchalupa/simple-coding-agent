@@ -81,7 +81,11 @@ models = {
     "starcoder": {
         "repo_id": "QuantFactory/starcoder2-7b-instruct-GGUF",
         "filename": "starcoder2-7b-instruct.Q4_K_M.gguf"
-    }
+    },
+    "seed-coder-8b-q5km": {
+        "repo_id": "unsloth/Seed-Coder-8B-Instruct-GGUF",
+        "filename": "Seed-Coder-8B-Instruct-Q5_K_M.gguf",
+    },
 }
 
 def download_model(model_id, force_redownload=False):
