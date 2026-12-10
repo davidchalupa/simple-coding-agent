@@ -27,6 +27,13 @@ MODEL_REGISTRY = {
         "max_context": 65536,
         "gpu_layers": -1  # -1 attempts to offload entirely to GPU
     },
+    "qwen3.5-9b-fast": {
+        "filename": "Qwen3.5-9B-Q5_K_M.gguf",
+        "display_name": "Qwen 3.5 9B (No-Think / Direct)",
+        "chat_format": "qwen3.5-nothink",
+        "max_context": 32768,
+        "gpu_layers": -1,
+    },
     "qwen3-8b": {
         "filename": "Qwen_Qwen3-VL-8B-Instruct-Q5_K_M.gguf",
         "display_name": "Qwen 3 8B (Q5_K_M)",

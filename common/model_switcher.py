@@ -1,11 +1,26 @@
 import gc
+import os
 import time
-
 from pathlib import Path
 
-from common.llm_init import LLMInitializer
+from llama_cpp.llama_chat_format import register_chat_format, ChatFormatterResponse
 
+from common.llm_init import LLMInitializer
 from model_registry import MODEL_REGISTRY
+
+
+@register_chat_format("qwen3.5-nothink")
+def format_qwen35_nothink(messages, **kwargs):
+    prompt = ""
+    for msg in messages:
+        role = msg.get("role", "user")
+        content = msg.get("content") or ""
+        prompt += f"<|im_start|>{role}\n{content}<|im_end|>\n"
+    prompt += "<|im_start|>assistant\n<think>\n\n</think>\n"
+    return ChatFormatterResponse(
+        prompt=prompt,
+        stop=["<|im_end|>", "<|endoftext|>"],
+    )
 
 
 class ModelSwitcher:
