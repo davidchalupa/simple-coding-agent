@@ -24,7 +24,7 @@ def test_agent_workflow_two_sum():
         "/send",
 
         # --- PHASE 2.5: Enforcing fixes to reduce flakiness ---
-        "Run the test suite using your `run_cmd` tool. If any tests fail, use your patching tools to fix the logic. "
+        "Run the test suite using your `run_cmd` tool. If any tests fail, use your patching tools to fix the logic. ",
         "/send",
 
         # --- PHASE 3: Graceful Exit ---
