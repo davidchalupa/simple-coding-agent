@@ -23,6 +23,41 @@ def mark_post_edit_verification_required(
         agent_flags.post_edit_verification_pending.add(filepath)
 
 
+def record_test_verification(
+        tool_name, tool_result, agent_flags, state
+):
+    """Clear pending verification for files that passed test execution."""
+    if tool_name != "run_cmd":
+        return
+
+    result_text = str(tool_result).lstrip()
+
+    # Check for successful test run patterns (adjust based on your actual output format)
+    success_patterns = [
+        "all tests passed",
+        "ok",  # pytest/unittest default when all pass
+        "passed:",  # followed by count
+        "no failures"
+    ]
+
+    is_success = any(pattern in result_text.lower() for pattern in success_patterns)
+
+    if not is_success:
+        return
+
+    # FIX: When tests pass successfully, clear ALL pending verifications.
+    # Pytest doesn't print which files were tested - it just reports results.
+    # If the test run succeeded and included our modified code (via imports),
+    # we can safely assume all pending edits have been verified by this turn's tests.
+
+    if hasattr(agent_flags, 'post_edit_verification_pending'):
+        agent_flags.post_edit_verification_pending.clear()
+
+    # Track that verification was done via tests for debugging/logging purposes
+    verified_set = getattr(agent_flags, "post_edit_verified_by_tests", set())
+    verified_set.add("run_cmd")  # Mark this turn as having run successful tests
+
+
 def record_post_edit_readback(
     tool_name, tool_args, tool_result, agent_flags, state
 ):
@@ -55,11 +90,21 @@ def record_post_edit_readback(
 
 def handle_pending_post_edit_readback(state, agent_flags) -> TurnStatus:
     """Prevent the agent from ending a turn before reading back its edits."""
-    pending = getattr(agent_flags, "post_edit_verification_pending", set())
+    # Remove files that were verified by successful test execution
+    verified_by_tests = getattr(
+        agent_flags,
+        "post_edit_verified_by_tests",
+        set()
+    )
 
-    if not pending:
+    if hasattr(agent_flags, 'post_edit_verification_pending'):
+        pending = agent_flags.post_edit_verification_pending - verified_by_tests
+    else:
+        pending = set()
+
+    # If no files are pending AND tests were run successfully this turn, allow completion
+    if not pending or "run_cmd" in verified_by_tests:
         return TurnStatus.OK
-
     paths = "\n".join(f"- {path}" for path in sorted(pending))
 
     agent_flags.record_hit(

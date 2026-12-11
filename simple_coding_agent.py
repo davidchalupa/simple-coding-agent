@@ -34,7 +34,8 @@ from coding_agent.guardrails.structural_integrity.file_modification_guards impor
     check_and_handle_identical_write, check_and_handle_drastic_shrinkage, check_and_handle_loop_guardrail
 )
 from coding_agent.guardrails.verification.readback import (
-    handle_pending_post_edit_readback, mark_post_edit_verification_required, record_post_edit_readback
+    handle_pending_post_edit_readback, mark_post_edit_verification_required, record_post_edit_readback,
+    record_test_verification
 )
 from coding_agent.guardrails.verification.self_verification import handle_self_verification_and_healing
 from coding_agent.guardrails.recovery.progress_tracking import record_recovery_progress
@@ -96,6 +97,7 @@ class AgentFlags:
         self.guardrail_hits = {}  # NEW: {guardrail_name: count} for this user-turn cycle
         self.tool_calls_this_turn = 0
         self.run_cmd_needs_rerun = False
+        self.post_edit_verified_by_tests = set()  # Track files validated by successful test runs
 
     def record_hit(self, name, enabled=True):
         """No-op when tallying is disabled, so call sites never need an `if` wrapper."""
@@ -474,6 +476,11 @@ def handle_tool_approval_and_execution(state, execution_state, agent_flags, tool
 
         tool_reinforcement += "\n\nSystem Alert: Tool executed successfully."
 
+        # Clear verification for files that passed tests
+        record_test_verification(
+            tool_name, tool_result, agent_flags, state
+        )
+
         tool_reinforcement = manage_tool_response(
             tool_name, tool_args, tool_result, agent_flags, state, tool_reinforcement
         )
@@ -769,6 +776,10 @@ def main(state, execution_state):
             llm, context_window = switch_back_to_primary_model(state, switcher, active_model_key, llm, context_window)
 
             render_token_footer(state.messages, llm, context_window)
+
+            # Reset test verification tracking for next turn
+            if hasattr(agent_flags, 'post_edit_verified_by_tests'):
+                agent_flags.post_edit_verified_by_tests = set()
 
         display_guardrail_tally(state, agent_flags)
 
