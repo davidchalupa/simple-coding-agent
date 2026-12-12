@@ -8,6 +8,8 @@ from consultant.tool_processor import process_tool_requests
 from consultant.guardrail_tools import sanitize_response
 
 MAX_ANSWERING_VIOLATIONS_PER_TURN = 3
+MAX_CONSECUTIVE_READING_TURNS = 3  # Default consecutive reading turns
+READ_TARGETS_CACHE_SIZE = 5        # Max unique targets before forcing answer
 
 
 def summarize_loaded_targets(tool_requests):
@@ -59,6 +61,9 @@ def run_consultant_turn(
     state.answering_violations = 0
     state.last_directive = None
     state.consecutive_reading_turns = 0
+
+    if not hasattr(state, 'loaded_targets'):
+        state.loaded_targets = set()
 
     while True:
         check_context_guardrail(state.messages, llm, context_window)
@@ -207,30 +212,52 @@ def run_consultant_turn(
                 state.last_directive = None
                 break
 
-            state.consecutive_reading_turns += 1
-            if state.consecutive_reading_turns >= state.max_consecutive_reading_turns:
-                max_read_msg = f"\n🛑 [Consult Guardrail] Maximum consecutive reading turns ({state.max_consecutive_reading_turns}) reached. Forcing answer."
-                if on_message:
-                    on_message(max_read_msg)
-                else:
-                    print(max_read_msg)
+            # Track unique read targets for diversity check
+            read_targets_added_this_turn = set()
+            for req in tool_requests:
+                name = req.get("name")
+                filepath = req.get("args", {}).get("filepath") if "args" in req else None
 
-                directive = (
-                    f'[SYSTEM DIRECTIVE: Maximum reading rounds reached. Fulfill the user\'s explicit request now: '
-                    f'"{user_input}". Provide the complete solution or answer directly. DO NOT output any tool calls.]'
-                )
-                state.messages.append({
-                    "role": "user",
-                    "content": f"Tool Execution Results:\n{combined_results.strip()}\n\n{directive}"
-                })
-                state.expect_plain_text = True
-                state.last_directive = directive
-                continue
+                # Only track file reads (not list_tree, search_codebase which are discovery)
+                if name == "read_file" and filepath:
+                    read_targets_added_this_turn.add(filepath)
 
-            state.messages.append({
-                "role": "user",
-                "content": f"Tool Execution Results:\n{combined_results.strip()}"
-            })
+            # Increment counter only for actual file reads
+            if read_targets_added_this_turn:
+                state.consecutive_reading_turns += 1
+
+                # Check guardrail with diversity awareness
+                unique_targets_so_far = len(read_targets_added_this_turn.union(state.loaded_targets)) if hasattr(state,
+                                                                                                                 'loaded_targets') else len(
+                    read_targets_added_this_turn)
+
+                if state.consecutive_reading_turns >= MAX_CONSECUTIVE_READING_TURNS and unique_targets_so_far < READ_TARGETS_CACHE_SIZE:
+                    # We've hit turn limit but haven't loaded enough targets yet - allow more reads
+                    pass  # Continue loop, don't force answer
+
+                elif state.consecutive_reading_turns >= MAX_CONSECUTIVE_READING_TURNS and unique_targets_so_far >= READ_TARGETS_CACHE_SIZE:
+                    max_read_msg = f"\n🛑 [Consult Guardrail] Maximum consecutive reading turns ({MAX_CONSECUTIVE_READING_TURNS}) reached. Forcing answer."
+                    if on_message:
+                        on_message(max_read_msg)
+                    else:
+                        print(max_read_msg)
+
+                    directive = (
+                        f'[SYSTEM DIRECTIVE: Maximum reading rounds reached. Fulfill the user\'s explicit request now: '
+                        f'"{user_input}". Provide the complete solution or answer directly. DO NOT output any tool calls.]'
+                    )
+                    state.messages.append({
+                        "role": "user",
+                        "content": f"Tool Execution Results:\n{combined_results.strip()}\n\n{directive}"
+                    })
+                    state.expect_plain_text = True
+                    state.last_directive = directive
+                    continue
+
+            # Track loaded targets for diversity (add to set if not already there)
+            if hasattr(state, 'loaded_targets'):
+                for target in read_targets_added_this_turn:
+                    state.loaded_targets.add(target)
 
         if real_tool_calls_this_turn >= state.max_tool_calls_per_turn:
             state.messages.append({
