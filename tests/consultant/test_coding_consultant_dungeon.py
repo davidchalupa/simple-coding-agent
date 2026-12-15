@@ -6,9 +6,26 @@ from tests.consultant.test_utils.test_runner import run_read_only_coding_task_te
 ZIP_PATH = os.path.abspath(os.path.join(os.path.dirname(__file__), "test_data", "dungeon.zip"))
 
 
-def test_load_dungeon_py_into_context():
+def test_consultant_dungeon_reproduce_failed_read_file_on_reasoner():
     input_queue = [
         "Load `dungeon.py` into context.",
+        "/send",
+
+        # "Load `ui/common.py` into context.",
+        # "/send",
+
+        # "Use `list_tree` to find out what else is in the repository, including subdirectories.",
+        # "/send",
+
+        "/mode think",
+        "/send",
+
+        "I need you to diagnose and find a solution for the following problem. In window mode of my game "
+        "I can switch between party members highlighted by clicking on the avatar and it works. However, "
+        "if I switch to fullscreen mode by F11, it stops working. Can you find the reason why and show "
+        "me how to fix this? "
+        # "Look also into other relevant files if needed.",
+        "Hint: look at `ui/common.py`. There is a clue how to fix this.",
         "/send",
 
         "/quit"
