@@ -58,6 +58,7 @@ def run_consultant_turn(
 
     real_tool_calls_this_turn = 0
     state.expect_plain_text = False
+    state.force_answering_mode = False
     state.answering_violations = 0
     state.last_directive = None
     state.consecutive_reading_turns = 0
@@ -226,33 +227,32 @@ def run_consultant_turn(
             if read_targets_added_this_turn:
                 state.consecutive_reading_turns += 1
 
-                # Check guardrail with diversity awareness
-                unique_targets_so_far = len(read_targets_added_this_turn.union(state.loaded_targets)) if hasattr(state,
-                                                                                                                 'loaded_targets') else len(
-                    read_targets_added_this_turn)
+            # Force answer once repeated unchanged reads hit the cap or consecutive reading turns hit the limit
+            hit_repeat_cap = getattr(state, "force_answering_mode", False)
+            hit_reading_cap = (
+                bool(read_targets_added_this_turn)
+                and state.consecutive_reading_turns >= MAX_CONSECUTIVE_READING_TURNS
+            )
 
-                if state.consecutive_reading_turns >= MAX_CONSECUTIVE_READING_TURNS and unique_targets_so_far < READ_TARGETS_CACHE_SIZE:
-                    # We've hit turn limit but haven't loaded enough targets yet - allow more reads
-                    pass  # Continue loop, don't force answer
+            if hit_repeat_cap or hit_reading_cap:
+                state.force_answering_mode = False
+                max_read_msg = f"\n🛑 [Consult Guardrail] Maximum consecutive reading turns ({MAX_CONSECUTIVE_READING_TURNS}) reached. Forcing answer."
+                if on_message:
+                    on_message(max_read_msg)
+                else:
+                    print(max_read_msg)
 
-                elif state.consecutive_reading_turns >= MAX_CONSECUTIVE_READING_TURNS and unique_targets_so_far >= READ_TARGETS_CACHE_SIZE:
-                    max_read_msg = f"\n🛑 [Consult Guardrail] Maximum consecutive reading turns ({MAX_CONSECUTIVE_READING_TURNS}) reached. Forcing answer."
-                    if on_message:
-                        on_message(max_read_msg)
-                    else:
-                        print(max_read_msg)
-
-                    directive = (
-                        f'[SYSTEM DIRECTIVE: Maximum reading rounds reached. Fulfill the user\'s explicit request now: '
-                        f'"{user_input}". Provide the complete solution or answer directly. DO NOT output any tool calls.]'
-                    )
-                    state.messages.append({
-                        "role": "user",
-                        "content": f"Tool Execution Results:\n{combined_results.strip()}\n\n{directive}"
-                    })
-                    state.expect_plain_text = True
-                    state.last_directive = directive
-                    continue
+                directive = (
+                    f'[SYSTEM DIRECTIVE: Maximum reading rounds reached. Fulfill the user\'s explicit request now: '
+                    f'"{user_input}". Provide the complete solution or answer directly. DO NOT output any tool calls.]'
+                )
+                state.messages.append({
+                    "role": "user",
+                    "content": f"Tool Execution Results:\n{combined_results.strip()}\n\n{directive}"
+                })
+                state.expect_plain_text = True
+                state.last_directive = directive
+                continue
 
             # Track loaded targets for diversity (add to set if not already there)
             if hasattr(state, 'loaded_targets'):

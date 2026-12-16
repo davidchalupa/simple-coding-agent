@@ -6,7 +6,7 @@ from tests.consultant.test_utils.test_runner import run_read_only_coding_task_te
 ZIP_PATH = os.path.abspath(os.path.join(os.path.dirname(__file__), "test_data", "dungeon.zip"))
 
 
-def test_consultant_dungeon_reproduce_failed_read_file_on_reasoner():
+def test_consultant_dungeon_check_read_file_loop_avoided_on_reasoner():
     input_queue = [
         "Load `dungeon.py` into context.",
         "/send",

@@ -6,14 +6,27 @@ from common.display_tools import format_tool_args_for_display
 # Anything outside this set is a hallucinated tool (e.g. "load_file") and gets
 # rejected the same way forbidden_tools are, rather than reaching execute_tool.
 KNOWN_TOOLS = frozenset({"list_tree", "search_codebase", "read_file", "read_symbol", "run_cmd"})
+MAX_REPEAT_CACHE_HITS = 2
+
+
+def _file_mtime_ns(filepath: str):
+    try:
+        return os.stat(filepath).st_mtime_ns
+    except OSError:
+        return None
 
 
 def process_tool_requests(state, response_content, tool_requests, real_tool_calls_this_turn, compact_cache_hits=False, approval_callback=None):
     combined_results = ""
 
+    if not hasattr(state, "repeat_cache_hits"):
+        state.repeat_cache_hits = {}
+    if not hasattr(state, "read_file_mtimes"):
+        state.read_file_mtimes = {}
+
     for tool_request in tool_requests:
         tool_name = tool_request.get("name")
-        tool_args = tool_request.get("args", {})
+        tool_args = dict(tool_request.get("args", {}) or {})
 
         if tool_name in state.forbidden_tools:
             print(f"🛑 [Consult Guardrail] Blocked disallowed tool `{tool_name}`.")
@@ -37,15 +50,42 @@ def process_tool_requests(state, response_content, tool_requests, real_tool_call
                 tool_args[key] = os.path.abspath(os.path.join(state.session_cwd, tool_args[key]))
 
         cache_key = None
+        filepath = tool_args.get("filepath")
         if tool_name in ("read_file", "read_symbol"):
             cache_key = (
-                tool_name, tool_args.get("filepath"), tool_args.get("symbol_name"),
+                tool_name, filepath, tool_args.get("symbol_name"),
                 tool_args.get("start_line"), tool_args.get("max_lines")
             )
-            if cache_key in state.consult_read_cache:
+
+            # Allow re-reading if the file was modified on disk since the last read
+            current_mtime = _file_mtime_ns(filepath) if filepath else None
+            previous_mtime = state.read_file_mtimes.get(filepath)
+            file_modified = (
+                current_mtime is not None
+                and previous_mtime is not None
+                and current_mtime != previous_mtime
+            )
+
+            if file_modified:
+                state.repeat_cache_hits[cache_key] = 0
+                state.consult_read_cache.pop(cache_key, None)
+
+            if cache_key in state.consult_read_cache and not file_modified:
+                hits = state.repeat_cache_hits.get(cache_key, 0) + 1
+                state.repeat_cache_hits[cache_key] = hits
+
+                # Stop unchanged repeat-read loops and transition to answering mode
+                if hits > MAX_REPEAT_CACHE_HITS:
+                    state.force_answering_mode = True
+                    combined_results += (
+                        f"System Notice: `{filepath}` was already loaded above and has not changed. "
+                        f"Do not call `{tool_name}` again; answer using the context already provided.\n\n"
+                    )
+                    continue
+
                 if compact_cache_hits:
                     combined_results += (
-                        f"Note: {tool_name} result for {tool_args.get('filepath')} is already available from "
+                        f"Note: {tool_name} result for {filepath} is already available from "
                         f"earlier in this session and will automatically be included in the analysis.\n\n"
                     )
                 else:
@@ -74,6 +114,10 @@ def process_tool_requests(state, response_content, tool_requests, real_tool_call
 
             if cache_key:
                 state.consult_read_cache[cache_key] = tool_result
+                state.repeat_cache_hits[cache_key] = 0
+                current_mtime = _file_mtime_ns(filepath) if filepath else None
+                if filepath and current_mtime is not None:
+                    state.read_file_mtimes[filepath] = current_mtime
 
             combined_results += f"Result for {tool_name}:\n{tool_result}{tool_reinforcement}\n\n"
 
