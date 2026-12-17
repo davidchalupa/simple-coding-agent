@@ -7,6 +7,8 @@ ZIP_PATH = os.path.abspath(os.path.join(os.path.dirname(__file__), "test_data", 
 
 
 def test_consultant_dungeon_check_read_file_loop_avoided_on_reasoner():
+    """A test checking for a previous looping on consultant's reasoner mode falsely assuming
+    that a file failed to load into context (but it did). Checking the guardrail."""
     input_queue = [
         "Load `dungeon.py` into context.",
         "/send",
@@ -26,6 +28,25 @@ def test_consultant_dungeon_check_read_file_loop_avoided_on_reasoner():
         "me how to fix this? "
         # "Look also into other relevant files if needed.",
         "Hint: look at `ui/common.py`. There is a clue how to fix this.",
+        "/send",
+
+        "/quit"
+    ]
+
+    run_read_only_coding_task_test(
+        input_queue=input_queue,
+        zip_file_path=ZIP_PATH,
+    )
+
+
+def test_consultant_dungeon_reproduce_fabricating_non_existing_files():
+    """A test checking the ability to do a search for textures file - a fuzzy prompt that sometimes leads
+    to the model fabricating its own code - a test for further diagnostics."""
+    input_queue = [
+        "load dungeon.py into context",
+        "/send",
+
+        "can you find the file that contains the implementation of textures and load it also into context?",
         "/send",
 
         "/quit"
