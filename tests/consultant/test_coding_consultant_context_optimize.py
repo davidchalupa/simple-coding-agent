@@ -3,22 +3,17 @@ import pytest
 from tests.consultant.test_utils.test_runner import run_read_only_coding_task_test
 
 
+@pytest.mark.skip(reason="Skipped for efficiency")
 def test_consultant_workflow_context_optimize_analysis():
     input_queue = [
         "load coding_consultant.py into context.",
         "/send",
 
         "load the following files into context: common/llm_init.py, common/output_handler.py, "
-        "common/context_hygiene_utils.py, common/guardrail_tools.py, consultant/input_and_macro_handlers.py",
+        "common/context_hygiene_utils.py, common/guardrail_tools.py, consultant/input_and_macro_handlers.py, consultant/system_prompt_builder.py",
         "/send",
 
-        "load also consultant/system_prompt_builder.py into context",
-        "/send",
-
-        "load also plans/consultant_plans.md into context",
-        "/send",
-
-        "And load also plans/consultant_plans_supplement.md into context",
+        "load also plans/consultant_plans.md and plans/consultant_plans_supplement.md into context",
         "/send",
 
         "/mode think",

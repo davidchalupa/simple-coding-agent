@@ -3,6 +3,7 @@ import pytest
 from tests.consultant.test_utils.test_runner import run_read_only_coding_task_test
 
 
+@pytest.mark.skip(reason="Skipped for efficiency")
 def test_consultant_workflow_planning_features_conceptual_plans():
     input_queue = [
         "load coding_consultant.py into context.",

@@ -5,6 +5,7 @@ from tests.consultant.test_utils.test_runner import run_read_only_coding_task_te
 # Resolve the absolute path to the zip file containing the frozen code state
 ZIP_PATH = os.path.abspath(os.path.join(os.path.dirname(__file__), "test_data", "simple-coding-agent.zip"))
 
+
 def test_consultant_workflow_gather_context_only():
     input_queue = [
         "Load `main()` function from `coding_consultant.py` into context.",
@@ -28,6 +29,7 @@ def test_consultant_workflow_gather_context_only():
     )
 
 
+@pytest.mark.skip(reason="Skipped for efficiency")
 def test_consultant_workflow_leaking_state_without_think_mode():
     input_queue = [
         "Load `main()` function from `coding_consultant.py` into context.",

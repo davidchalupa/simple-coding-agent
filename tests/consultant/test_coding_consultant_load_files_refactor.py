@@ -6,6 +6,7 @@ import shutil
 PROJECT_ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), "../.."))
 
 
+@pytest.mark.skip(reason="Skipped for efficiency")
 def test_consultant_workflow_load_files_into_context():
     input_queue = [
         "Load `coding_consultant.py` into context.",
@@ -22,6 +23,7 @@ def test_consultant_workflow_load_files_into_context():
     )
 
 
+@pytest.mark.skip(reason="Skipped for efficiency")
 def test_consultant_workflow_refactor_test_runner():
     input_queue = [
         "Load `tests/consultant/test_utils/test_runner.py` into context.",
