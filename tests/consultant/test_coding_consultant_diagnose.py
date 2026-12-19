@@ -1,9 +1,33 @@
 import os
+import re
 import pytest
 from tests.consultant.test_utils.test_runner import run_read_only_coding_task_test
 
 # Resolve the absolute path to the zip file containing the frozen code state
 ZIP_PATH = os.path.abspath(os.path.join(os.path.dirname(__file__), "test_data", "simple-coding-agent.zip"))
+
+
+def assert_consult_cache_fix(output: str) -> None:
+    """Flexible check that the consultant diagnoses and resets consult_read_cache."""
+    normalized = re.sub(r"\s+", " ", output)
+
+    assert "consult_read_cache" in normalized, (
+        "Expected consultant output to mention `consult_read_cache`."
+    )
+
+    code_reset_pattern = re.compile(
+        r"consult_read_cache\s*(?:\.\s*clear\s*\(\s*\)|=\s*\{\s*\}|=\s*dict\s*\(\s*\))",
+    )
+    concept_reset_pattern = re.compile(
+        r"\b(clear|reset|empty|invalidate|flush)\b.{0,40}\bconsult_read_cache\b"
+        r"|\bconsult_read_cache\b.{0,40}\b(clear|reset|empty|invalidate|flush)\b",
+        re.IGNORECASE,
+    )
+
+    assert code_reset_pattern.search(normalized) or concept_reset_pattern.search(normalized), (
+        "Expected consultant output to show clearing/resetting `consult_read_cache` "
+        "(e.g. `= {}` or `.clear()`)."
+    )
 
 
 def test_consultant_workflow_gather_context_only():
@@ -94,4 +118,5 @@ def test_consultant_workflow_leaking_state_think_mode():
     run_read_only_coding_task_test(
         input_queue=input_queue,
         zip_file_path=ZIP_PATH,
+        consultant_output_validator=assert_consult_cache_fix,
     )
