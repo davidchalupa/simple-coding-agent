@@ -99,6 +99,9 @@ def run_consultant_turn(
             break
 
         response_content = sanitize_response(response_content)
+        if "Tool Execution Results:" in response_content:
+            print("⚠️ [Guardrail] Model emitted a fake 'Tool Execution Results' block.")
+            response_content = response_content.split("Tool Execution Results:")[0].rstrip()
         state.messages.append({"role": "assistant", "content": response_content})
 
         tool_requests = extract_tool_requests(response_content)
@@ -258,6 +261,16 @@ def run_consultant_turn(
             if hasattr(state, 'loaded_targets'):
                 for target in read_targets_added_this_turn:
                     state.loaded_targets.add(target)
+
+            state.messages.append({
+                "role": "user",
+                "content": f"Tool Execution Results:\n{combined_results.strip()}"
+            })
+        else:
+            state.messages.append({
+                "role": "user",
+                "content": "Tool Execution Results:\n(no output was produced; the tool call was skipped or empty)"
+            })
 
         if real_tool_calls_this_turn >= state.max_tool_calls_per_turn:
             state.messages.append({
