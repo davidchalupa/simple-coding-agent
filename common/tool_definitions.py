@@ -685,6 +685,125 @@ def read_symbol(filepath: str, symbol_name: str) -> str:
                 header = f"--- Symbol: '{symbol_name}' | File: {filepath} | Lines: {start_line}-{end_line} ---"
                 return f"{header}\n{snippet}{next_symbol_hint}"
 
+        # Fallback: methods and nested defs ("Class.method" or bare "method")
+        def collect(nodes, prefix, found):
+            for n in nodes:
+                if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+                    qual = f"{prefix}{n.name}"
+                    if qual == symbol_name or n.name == symbol_name:
+                        found.append((qual, n))
+                    if isinstance(n, ast.ClassDef):
+                        collect(n.body, qual + ".", found)
+            return found
+
+        matches = collect(tree.body, "", [])
+        if matches:
+            parts = []
+            for qual, n in matches[:3]:
+                header = f"--- Symbol: '{qual}' | File: {filepath} | Lines: {n.lineno}-{n.end_lineno} ---"
+                parts.append(header + "\n" + "\n".join(source_lines[n.lineno - 1:n.end_lineno]))
+            if len(matches) > 3:
+                parts.append(f"[{len(matches) - 3} more matches not shown; use 'Class.method' to be specific]")
+            return "\n\n".join(parts)
+
         return f"Error: Symbol '{symbol_name}' not found in {filepath}."
     except Exception as e:
         return f"Error parsing {filepath}: {str(e)}"
+
+
+def list_symbols(filepath):
+    """Outline of a Python file: classes, functions, methods with line ranges."""
+    try:
+        with open(filepath, 'r', encoding='utf-8') as f:
+            source = f.read()
+        tree = ast.parse(source)
+    except Exception as e:
+        return f"Error parsing {filepath}: {e}"
+
+    out = [f"--- Outline: {filepath} | {len(source.splitlines())} lines ---"]
+
+    def visit(nodes, depth):
+        for n in nodes:
+            pad = "  " * depth
+            if isinstance(n, ast.ClassDef):
+                out.append(f"{pad}class {n.name} [{n.lineno}-{n.end_lineno}]")
+                visit(n.body, depth + 1)
+            elif isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                args = ", ".join(a.arg for a in n.args.args)
+                out.append(f"{pad}def {n.name}({args}) [{n.lineno}-{n.end_lineno}]")
+
+    visit(tree.body, 0)
+    return "\n".join(out)
+
+MUTATORS = {"append", "extend", "insert", "remove", "pop", "clear", "update",
+            "add", "discard", "setdefault", "sort", "reverse"}
+
+
+def find_usages(dir_path=".", name="", max_per_group=25):
+    """Where a name is defined, written, mutated (container ops), or read, with enclosing function."""
+    if not name:
+        return "Error: 'name' must not be empty."
+    base = Path(dir_path).resolve()
+    if not base.is_dir():
+        return f"Error: '{dir_path}' is not a valid directory."
+
+    groups = {"definition": [], "write": [], "mutate": [], "read": []}
+
+    def scan(node, scope, mutate_ids, rel, src_lines):
+        for child in ast.iter_child_nodes(node):
+            new_scope = scope
+            if isinstance(child, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+                new_scope = scope + [child.name]
+                if child.name == name:
+                    groups["definition"].append(
+                        f"{rel}:{child.lineno} {'.'.join(new_scope)}")
+            is_hit = (isinstance(child, ast.Attribute) and child.attr == name) or \
+                     (isinstance(child, ast.Name) and child.id == name)
+            if is_hit:
+                if id(child) in mutate_ids:
+                    kind = "mutate"
+                elif isinstance(child.ctx, (ast.Store, ast.Del)):
+                    kind = "write"
+                else:
+                    kind = "read"
+                text = src_lines[child.lineno - 1].strip()[:100]
+                groups[kind].append(f"{rel}:{child.lineno} in {'.'.join(scope) or '<module>'}: {text}")
+            scan(child, new_scope, mutate_ids, rel, src_lines)
+
+    for root, dirs, files in os.walk(base):
+        dirs[:] = [d for d in dirs if d not in IGNORE_DIRS and not d.startswith('.')]
+        for fname in files:
+            if not fname.endswith(".py"):
+                continue
+            fp = Path(root) / fname
+            try:
+                src = fp.read_text(encoding="utf-8")
+                tree = ast.parse(src)
+            except Exception:
+                continue
+
+            # container mutations: x.append(...), x[i] = ..., so they don't look like plain reads
+            mutate_ids = set()
+            for n in ast.walk(tree):
+                if isinstance(n, ast.Call) and isinstance(n.func, ast.Attribute) \
+                        and n.func.attr in MUTATORS:
+                    mutate_ids.add(id(n.func.value))
+                elif isinstance(n, ast.Subscript) and isinstance(n.ctx, (ast.Store, ast.Del)):
+                    b = n.value
+                    while isinstance(b, ast.Subscript):
+                        b = b.value
+                    mutate_ids.add(id(b))
+
+            try:
+                rel = fp.relative_to(Path.cwd())
+            except ValueError:
+                rel = fp.relative_to(base)
+            scan(tree, [], mutate_ids, rel, src.splitlines())
+
+    sections = []
+    for kind in ("definition", "write", "mutate", "read"):
+        items = groups[kind]
+        if items:
+            extra = f"\n... {len(items) - max_per_group} more" if len(items) > max_per_group else ""
+            sections.append(f"[{kind}] ({len(items)})\n" + "\n".join(items[:max_per_group]) + extra)
+    return "\n\n".join(sections) if sections else f"No usages of '{name}' found in {dir_path}."

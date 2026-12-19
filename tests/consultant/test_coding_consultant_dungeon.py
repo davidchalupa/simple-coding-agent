@@ -46,7 +46,8 @@ def test_consultant_dungeon_reproduce_fabricating_non_existing_files():
         "load dungeon.py into context",
         "/send",
 
-        "can you find the file that contains the implementation of textures and load it also into context?",
+        "can you find the file that contains the implementation of wall and floor textures and load it also into context?",
+        # "can you find the file that contains the implementation of textures and load it also into context?",
         "/send",
 
         "/quit"
