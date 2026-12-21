@@ -6,6 +6,7 @@ from common.output_handler import stream_agent_response
 from consultant.tool_parser import extract_tool_requests
 from consultant.tool_processor import process_tool_requests
 from consultant.guardrail_tools import sanitize_response
+from consultant.change_verifier import verify_answer_changes
 
 MAX_ANSWERING_VIOLATIONS_PER_TURN = 3
 MAX_CONSECUTIVE_READING_TURNS = 3  # Default consecutive reading turns
@@ -35,6 +36,19 @@ def summarize_loaded_targets(tool_requests):
             unique_parts.append(p)
 
     return ", ".join(unique_parts) if unique_parts else "the requested content"
+
+
+def _report_changes(answer_text, state, on_message):
+    """Prints a read-only check of any Before/After blocks in the final answer."""
+    try:
+        report = verify_answer_changes(answer_text, state.session_cwd)
+    except Exception as e:
+        report = f"⚠️ [Consult] Change check failed internally: {e}"
+    if report:
+        if on_message:
+            on_message("\n" + report)
+        else:
+            print("\n" + report)
 
 
 def run_consultant_turn(
@@ -153,6 +167,7 @@ def run_consultant_turn(
                                 state.messages.append({"role": "assistant", "content": fallback})
                             else:
                                 state.messages.append({"role": "assistant", "content": response_content})
+                                _report_changes(response_content, state, on_message)
                                 fin_msg = "\n💬 [Consult] Agent finished (forced). Awaiting your next question."
                                 if on_message:
                                     on_message(fin_msg)
@@ -182,6 +197,7 @@ def run_consultant_turn(
                 [f'<tool_call>{json.dumps(req)}</tool_call>' for req in tool_requests])
             state.messages[-1] = {"role": "assistant", "content": perfect_history}
         else:
+            _report_changes(response_content, state, on_message)
             fin_msg = "\n💬 [Consult] Agent finished. Awaiting your next question."
             if on_message:
                 on_message(fin_msg)

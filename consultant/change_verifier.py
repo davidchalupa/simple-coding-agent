@@ -1,0 +1,256 @@
+"""Parses Before/After change blocks in a consultant answer and checks them against the files on disk.
+Read-only: nothing is written to the repository."""
+import ast
+import os
+import re
+
+from common.tool_definitions import IGNORE_DIRS, _closest_match_hint
+
+T = "`" * 3  # a code fence, built here so this file contains no literal triple backticks
+
+_THINK = re.compile(r"<think>.*?</think>", re.DOTALL)
+# A fenced block: opening fence (optional language tag), body, closing fence on its own line.
+_FENCED = re.compile(r"^[ \t]*" + T + r"[^\n`]*\n(.*?)^[ \t]*" + T + r"[ \t]*$", re.DOTALL | re.MULTILINE)
+_FENCE_LINE = re.compile(r"^\s*" + T)
+_BEFORE_WORDS = re.compile(r"\b(before|old|original|current)\b", re.I)
+_AFTER_WORDS = re.compile(r"\b(after|new|replacement|updated)\b", re.I)
+_PATH = re.compile(r"[\w./\\-]+\.[A-Za-z]{1,5}(?=[\s:`'\")\],;]|$)")
+_NUMBERED = re.compile(r"^\s*\d+\t")
+
+
+# ----------------------------------------------------------------------------- parsing
+
+def _body(m):
+    body = m.group(1)
+    return body[:-1] if body.endswith("\n") else body
+
+
+def _extract_path(header):
+    lines = [l for l in header.splitlines()[-8:] if l.strip()]
+    for line in reversed(lines):
+        if re.match(r"^\W*(change|file)\b", line, re.I):
+            found = _PATH.findall(line)
+            if found:
+                return found[0].replace("\\", "/")
+    for line in reversed(lines):
+        found = _PATH.findall(line)
+        if found:
+            return found[-1].replace("\\", "/")
+    return None
+
+
+def _extract_label(header, index):
+    nums = re.findall(r"Change\s+(\d+)", header, re.I)
+    return f"Change {nums[-1]}" if nums else f"Change {index}"
+
+
+def _role(zone):
+    """'before' / 'after' / None, from the last non-empty line above a fenced block."""
+    last = next((l for l in reversed(zone.splitlines()) if l.strip()), "")
+    is_before, is_after = bool(_BEFORE_WORDS.search(last)), bool(_AFTER_WORDS.search(last))
+    if is_before and not is_after:
+        return "before"
+    if is_after and not is_before:
+        return "after"
+    return None
+
+
+def parse_change_blocks(text):
+    """Pairs a fenced block labelled Before with the next fenced block labelled After.
+    Other code blocks in the answer are ignored."""
+    text = _THINK.sub("", text)
+    blocks, pair_end, last_end, pending = [], 0, 0, None
+    for m in _FENCED.finditer(text):
+        role = _role(text[last_end:m.start()])
+        if role == "before":
+            pending = (m, text[pair_end:m.start()])
+        elif role == "after" and pending:
+            bm, header = pending
+            blocks.append({
+                "path": _extract_path(header),
+                "label": _extract_label(header, len(blocks) + 1),
+                "before": _body(bm),
+                "after": _body(m),
+            })
+            pair_end, pending = m.end(), None
+        last_end = m.end()
+    return blocks
+
+
+# ----------------------------------------------------------------------------- checking
+
+def _clean_block(block):
+    """Drops blank/fence edge lines and read_file line-number prefixes.
+    Returns (text, numbers_were_stripped)."""
+    lines = block.replace("\r\n", "\n").split("\n")
+    while lines and (not lines[0].strip() or _FENCE_LINE.match(lines[0])):
+        lines.pop(0)
+    while lines and (not lines[-1].strip() or _FENCE_LINE.match(lines[-1])):
+        lines.pop()
+    stripped = False
+    nonblank = [l for l in lines if l.strip()]
+    if nonblank and all(_NUMBERED.match(l) for l in nonblank):
+        lines = [_NUMBERED.sub("", l, count=1) for l in lines]
+        stripped = True
+    return "\n".join(lines), stripped
+
+
+def _resolve(path, cwd):
+    """Finds the file for a path the model wrote. Accepts relative, absolute, or a unique path suffix."""
+    p = path.replace("\\", "/")
+    cand = p if os.path.isabs(p) else os.path.join(cwd, p)
+    if os.path.isfile(cand):
+        return os.path.normpath(cand)
+    parts = [x for x in p.split("/") if x not in ("", ".")]
+    if not parts:
+        return None
+    base = parts[-1]
+    found = []
+    for root, dirs, files in os.walk(cwd):
+        dirs[:] = [d for d in dirs if d not in IGNORE_DIRS and not d.startswith(".")]
+        if base in files:
+            found.append(os.path.join(root, base).replace("\\", "/"))
+    for k in range(len(parts)):
+        suffix = "/" + "/".join(parts[k:])
+        hits = [f for f in found if f.endswith(suffix)]
+        if len(hits) == 1:
+            return os.path.normpath(hits[0])
+        if len(hits) > 1:
+            return None
+    return None
+
+
+def _load(path_abs, cache):
+    if path_abs not in cache:
+        with open(path_abs, "r", encoding="utf-8") as f:
+            cache[path_abs] = f.read().replace("\r\n", "\n")
+    return cache[path_abs]
+
+
+def _find_all(text, needle):
+    hits, start = [], 0
+    while True:
+        i = text.find(needle, start)
+        if i < 0:
+            return hits
+        hits.append(i)
+        start = i + 1
+
+
+def _is_line_aligned(text, idx, length):
+    starts_line = idx == 0 or text[idx - 1] == "\n"
+    ends_line = idx + length == len(text) or text[idx + length] == "\n"
+    return starts_line and ends_line
+
+
+def _loose_find(text_lines, before_lines, mode):
+    norm = (lambda s: s.strip()) if mode == "strip" else (lambda s: s.rstrip())
+    target = [norm(l) for l in before_lines]
+    n = len(target)
+    return [i + 1 for i in range(len(text_lines) - n + 1)
+            if all(norm(text_lines[i + j]) == target[j] for j in range(n))]
+
+
+def _rel(path_abs, cwd):
+    try:
+        return os.path.relpath(path_abs, cwd)
+    except ValueError:
+        return path_abs
+
+
+def _check_block(b, cwd, cache):
+    """Returns (ok, report_line, edit); edit = (path_abs, idx, length, after) for verified blocks."""
+    label = b["label"]
+    before, nums_stripped = _clean_block(b["before"])
+    after, _ = _clean_block(b["after"])
+    if not b["path"]:
+        return False, f"❌ {label} · no file path given above the block", None
+    if not before:
+        return False, f"❌ {label} · {b['path']} · Before is empty, include the neighbouring lines as an anchor", None
+    path_abs = _resolve(b["path"], cwd)
+    if not path_abs:
+        return False, f"❌ {label} · {b['path']} · file not found (or the name is ambiguous)", None
+    try:
+        text = _load(path_abs, cache)
+    except Exception as e:
+        return False, f"❌ {label} · {b['path']} · cannot read file ({e})", None
+
+    rel = _rel(path_abs, cwd)
+    n_before = len(before.split("\n"))
+    n_after = len(after.split("\n")) if after else 0
+    delta = f"-{n_before}/+{n_after} lines"
+
+    hits = _find_all(text, before)
+    aligned = [h for h in hits if _is_line_aligned(text, h, len(before))]
+
+    if len(aligned) == 1:
+        idx = aligned[0]
+        line_no = text.count("\n", 0, idx) + 1
+        note = " (line numbers removed)" if nums_stripped else ""
+        return True, f"✅ {label} · {rel}:{line_no} · Before matches exactly once{note} · {delta}", \
+            (path_abs, idx, len(before), after)
+
+    if len(aligned) > 1:
+        where = [text.count("\n", 0, h) + 1 for h in aligned][:6]
+        return False, (f"❌ {label} · {rel} · Before matches {len(aligned)} places (lines {where}); "
+                       f"it must be unique, add neighbouring lines"), None
+
+    if hits:
+        line_no = text.count("\n", 0, hits[0]) + 1
+        return False, (f"⚠️ {label} · {rel}:{line_no} · Before matches only part of a line "
+                       f"(missing leading indentation or a partial line); copy whole lines"), None
+
+    text_lines, before_lines = text.split("\n"), before.split("\n")
+    for mode, what in (("rstrip", "trailing whitespace"), ("strip", "indentation")):
+        loose = _loose_find(text_lines, before_lines, mode)
+        if loose:
+            return False, (f"⚠️ {label} · {rel}:{loose[0]} · Before matches only when ignoring {what}; "
+                           f"it was not copied verbatim"), None
+
+    hint = _closest_match_hint(text, before).strip()
+    hint = "\n".join("      " + h for h in hint.splitlines()[:10]) if hint else ""
+    return False, f"❌ {label} · {rel} · Before not found in the file" + (("\n" + hint) if hint else ""), None
+
+
+def _parse_check(path_abs, text, edits, cwd, skipped):
+    """Python files only: do the verified changes together still parse?"""
+    if not path_abs.endswith(".py"):
+        return ""
+    rel = _rel(path_abs, cwd)
+    edits = sorted(edits, key=lambda e: e[0])
+    if any(edits[k][0] + edits[k][1] > edits[k + 1][0] for k in range(len(edits) - 1)):
+        return f"⚠️ {rel} · the changes overlap each other, check them together"
+    new = text
+    for idx, length, after in reversed(edits):
+        new = new[:idx] + after + new[idx + length:]
+    scope = f"the {len(edits)} verified change(s)" + (" (blocks that did not match were skipped)" if skipped else "")
+    try:
+        ast.parse(new)
+        return f"✅ {rel} · parses OK after applying {scope}"
+    except SyntaxError as e:
+        return f"❌ {rel} · SyntaxError after applying {scope}: line {e.lineno}, {e.msg}"
+
+
+def verify_answer_changes(answer_text, cwd):
+    """Returns a report string, or "" when the answer contains no change blocks."""
+    blocks = parse_change_blocks(answer_text)
+    if not blocks:
+        return ""
+    cache, per_file, lines, skipped, seen = {}, {}, [], False, set()
+    for b in blocks:
+        key = (b["path"], b["before"], b["after"])
+        if key in seen:  # models sometimes repeat an identical pair
+            continue
+        seen.add(key)
+        ok, line, edit = _check_block(b, cwd, cache)
+        lines.append(line)
+        if edit:
+            per_file.setdefault(edit[0], []).append(edit[1:])
+        if not ok:
+            skipped = True
+    for path_abs, edits in per_file.items():
+        line = _parse_check(path_abs, cache[path_abs], edits, cwd, skipped)
+        if line:
+            lines.append(line)
+    return "🔎 [Consult] Change check (read-only, nothing was written to your files):\n" + \
+        "\n".join("  " + l for l in lines)

@@ -55,25 +55,25 @@ def assert_read_engine_textures_tool_call(output: str) -> None:
     )
 
 
-# def test_consultant_search_for_correct_files_to_load_into_context():
-#     """A test checking the ability to do a search for textures file. Testing the ability of consultant
-#     to do a search for the right file(s) to load into context based on instructions in natural language."""
-#     input_queue = [
-#         "load dungeon.py into context",
-#         "/send",
-#
-#         "can you find the file that contains the implementation of wall and floor textures and load it also into context?",
-#         # "can you find the file that contains the implementation of textures and load it also into context?",
-#         "/send",
-#
-#         "/quit"
-#     ]
-#
-#     run_read_only_coding_task_test(
-#         input_queue=input_queue,
-#         zip_file_path=ZIP_PATH,
-#         consultant_output_validator=assert_read_engine_textures_tool_call,
-#     )
+def test_consultant_search_for_correct_files_to_load_into_context():
+    """A test checking the ability to do a search for textures file. Testing the ability of consultant
+    to do a search for the right file(s) to load into context based on instructions in natural language."""
+    input_queue = [
+        "load dungeon.py into context",
+        "/send",
+
+        "can you find the file that contains the implementation of wall and floor textures and load it also into context?",
+        # "can you find the file that contains the implementation of textures and load it also into context?",
+        "/send",
+
+        "/quit"
+    ]
+
+    run_read_only_coding_task_test(
+        input_queue=input_queue,
+        zip_file_path=ZIP_PATH,
+        consultant_output_validator=assert_read_engine_textures_tool_call,
+    )
 
 
 EVAL_LOG = os.path.join(os.path.dirname(__file__), "eval_results.jsonl")
