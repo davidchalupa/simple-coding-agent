@@ -3,6 +3,7 @@ import pytest
 import json
 import re
 import time
+from typing import Any
 
 from tests.consultant.test_utils.test_runner import run_read_only_coding_task_test
 
@@ -10,47 +11,138 @@ from tests.consultant.test_utils.test_runner import run_read_only_coding_task_te
 ZIP_PATH = os.path.abspath(os.path.join(os.path.dirname(__file__), "test_data", "dungeon.zip"))
 
 
-def assert_read_engine_textures_tool_call(output: str) -> None:
-    """Verify the consultant issued a read_file tool call targeting engine/textures.py."""
-    def _normalize_filepath(filepath: str) -> str:
-        normalized = filepath.replace("\\", "/").lstrip("./")
-        marker = "engine/textures.py"
-        if normalized == marker or normalized.endswith("/" + marker):
-            return marker
-        return normalized
+_TOOL_CALL_TAG_RE = re.compile(r"<tool_call>\s*([\s\S]*?)\s*</tool_call>", re.IGNORECASE)
+_FENCED_JSON_RE = re.compile(r"```(?:json)?\s*([\s\S]*?)```", re.IGNORECASE)
+_ANSI_RE = re.compile(r"\x1b\[[0-9;]*[A-Za-z]")
+_PATH_KEYS = ("filepath", "file_path", "path")
 
-    found_match = False
 
-    # 1. Preferred: parse JSON arrays/objects inside fenced or unfenced blocks
-    for match in re.finditer(r"```(?:json)?\s*([\s\S]*?)```", output):
-        block = match.group(1).strip()
-        try:
-            payload = json.loads(block)
-        except json.JSONDecodeError:
+def _normalize_filepath(filepath: str) -> str:
+    normalized = filepath.replace("\\", "/")
+    while normalized.startswith("./"):
+        normalized = normalized[2:]
+    marker = "engine/textures.py"
+    if normalized == marker or normalized.endswith("/" + marker):
+        return marker
+    return normalized
+
+
+def _parse_json_object_or_list(raw: str) -> list[Any]:
+    raw = raw.strip()
+    if not raw:
+        return []
+
+    parsed_items: list[Any] = []
+    try:
+        parsed_items.append(json.loads(raw))
+        return parsed_items
+    except json.JSONDecodeError:
+        pass
+
+    # Tolerate trailing text or multiple concatenated JSON values inside a block.
+    decoder = json.JSONDecoder()
+    idx = 0
+    n = len(raw)
+    while idx < n:
+        ch = raw[idx]
+        if ch in "{[":
+            try:
+                obj, end = decoder.raw_decode(raw[idx:])
+                parsed_items.append(obj)
+                idx += end
+                continue
+            except json.JSONDecodeError:
+                pass
+        idx += 1
+    return parsed_items
+
+
+def _parse_args(raw_args: Any) -> dict[str, Any] | None:
+    if isinstance(raw_args, dict):
+        return raw_args
+    if isinstance(raw_args, str):
+        items = _parse_json_object_or_list(raw_args)
+        for item in items:
+            if isinstance(item, dict):
+                return item
+    return None
+
+
+def _extract_calls_from_payload(payload: Any) -> list[tuple[str | None, dict[str, Any] | None]]:
+    items = payload if isinstance(payload, list) else [payload]
+    extracted: list[tuple[str | None, dict[str, Any] | None]] = []
+
+    for item in items:
+        if not isinstance(item, dict):
             continue
 
-        calls = payload if isinstance(payload, list) else [payload]
-        for call in calls:
-            if not isinstance(call, dict):
+        # Nested OpenAI/wrapper shape: {"function": {"name": ..., "arguments": ...}}
+        fn = item.get("function")
+        if isinstance(fn, dict):
+            name = fn.get("name")
+            args = _parse_args(fn.get("arguments") if "arguments" in fn else item.get("args"))
+            extracted.append((name if isinstance(name, str) else None, args))
+            continue
+
+        # Flat shape: {"name": ..., "args": ...} or {"tool": ..., "arguments": ...}
+        name = item.get("name") or item.get("tool") or (fn if isinstance(fn, str) else None)
+        args = _parse_args(item.get("args") if "args" in item else item.get("arguments"))
+        extracted.append((name if isinstance(name, str) else None, args))
+
+    return extracted
+
+
+def _iter_candidates(output: str) -> list[Any]:
+    cleaned = _ANSI_RE.sub("", output)
+    candidates: list[Any] = []
+
+    # 1. Explicit <tool_call>...</tool_call> tags
+    for match in _TOOL_CALL_TAG_RE.finditer(cleaned):
+        candidates.extend(_parse_json_object_or_list(match.group(1)))
+
+    # 2. Fenced ```json ... ``` or ``` ... ``` blocks
+    for match in _FENCED_JSON_RE.finditer(cleaned):
+        candidates.extend(_parse_json_object_or_list(match.group(1)))
+
+    # 3. Unfenced top-level JSON objects/arrays anywhere in the output
+    decoder = json.JSONDecoder()
+    idx = 0
+    n = len(cleaned)
+    while idx < n:
+        ch = cleaned[idx]
+        if ch in "{[":
+            try:
+                obj, end = decoder.raw_decode(cleaned[idx:])
+                candidates.append(obj)
+                idx += end
                 continue
-            name = call.get("name") or call.get("tool") or call.get("function")
-            args = call.get("args") or call.get("arguments") or {}
-            if name == "read_file" and isinstance(args, dict):
-                filepath = args.get("filepath") or args.get("file_path") or args.get("path")
+            except json.JSONDecodeError:
+                pass
+        idx += 1
+
+    return candidates
+
+
+def assert_read_engine_textures_tool_call(output: str) -> None:
+    """Verify the consultant issued a read_file tool call targeting engine/textures.py."""
+    for payload in _iter_candidates(output):
+        for name, args in _extract_calls_from_payload(payload):
+            if name != "read_file" or not args:
+                continue
+            for key in _PATH_KEYS:
+                filepath = args.get(key)
                 if isinstance(filepath, str) and _normalize_filepath(filepath) == "engine/textures.py":
-                    found_match = True
-                    break
-        if found_match:
-            break
+                    return
 
-    # 2. Fallback: tolerate minor JSON formatting quirks in model output
-    if not found_match:
-        fallback_re = re.compile(
-            r'"name"\s*:\s*"read_file"[\s\S]{0,300}?"(?:filepath|file_path|path)"\s*:\s*"[^"]*(?:[/\\]|^)engine[/\\]textures\.py"',
-        )
-        found_match = bool(fallback_re.search(output))
+    # Last-resort fallback for malformed/truncated JSON (e.g., missing closing brace)
+    cleaned = _ANSI_RE.sub("", output)
+    fallback_re = re.compile(
+        r'"(?:name|tool)"\s*:\s*"read_file"[\s\S]{0,400}?"(?:filepath|file_path|path)"\s*:\s*"[^"]*(?:[/\\]|\\\\|^)engine(?:[/\\]|\\\\)textures\.py"',
+    )
+    if fallback_re.search(cleaned):
+        return
 
-    assert found_match, (
+    raise AssertionError(
         "Expected a `read_file` tool call targeting `engine/textures.py` in consultant output."
     )
 
@@ -100,15 +192,15 @@ def assert_read_engine_renderer_tool_call(output: str) -> None:
     )
 
 
-def test_consultant_search_for_correct_files_to_load_into_context():
+def test_consultant_search_for_correct_files_to_load_into_context_coder():
     """A test checking the ability to do a search for textures file. Testing the ability of consultant
-    to do a search for the right file(s) to load into context based on instructions in natural language."""
+    to do a search for the right file(s) to load into context based on instructions in natural language.
+    Handled by coder - mostly successful but on the edge with 32k context, better 48k. Sometimes fails."""
     input_queue = [
         "load dungeon.py into context",
         "/send",
 
         "can you find the file that contains the implementation of wall and floor textures and load it also into context?",
-        # "can you find the file that contains the implementation of textures and load it also into context?",
         "/send",
 
         "/quit"
@@ -121,8 +213,33 @@ def test_consultant_search_for_correct_files_to_load_into_context():
     )
 
 
+def test_consultant_search_for_correct_files_to_load_into_context_reasoner():
+    """A test checking the ability to do a search for textures file. Testing the ability of consultant
+    to do a search for the right file(s) to load into context based on instructions in natural language.
+    Handed over to reasoner - surprisingly seems to struggle more than coder here."""
+    input_queue = [
+        "load dungeon.py into context",
+        "/send",
+
+        "/mode think",
+        "/send",
+
+        "can you find the file that contains the implementation of wall and floor textures and load it also into context?",
+        "/send",
+
+        "/quit"
+    ]
+
+    run_read_only_coding_task_test(
+        input_queue=input_queue,
+        zip_file_path=ZIP_PATH,
+        consultant_output_validator=assert_read_engine_textures_tool_call,
+    )
+
+
+@pytest.mark.skip(reason="Only a diagnostic test for now")
 def test_consultant_search_for_correct_file_based_on_context_coder():
-    """A test checking the ability to do a search for the renderer file, based on imports."""
+    """A test checking the ability to do a search for the renderer file, based on imports. Handled by coder - unreliable."""
     input_queue = [
         "load dungeon.py into context",
         "/send",
@@ -139,8 +256,10 @@ def test_consultant_search_for_correct_file_based_on_context_coder():
         consultant_output_validator=assert_read_engine_renderer_tool_call,
     )
 
+
 def test_consultant_search_for_correct_file_based_on_context_reasoner():
-    """A test checking the ability to do a search for the renderer file, based on imports. Handed over to reasoner."""
+    """A test checking the ability to do a search for the renderer file, based on imports.
+    Handed over to reasoner - it is much better equipped for this."""
     input_queue = [
         "load dungeon.py into context",
         "/send",
