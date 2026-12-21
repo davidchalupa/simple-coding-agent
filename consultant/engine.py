@@ -1,6 +1,7 @@
 import os
 import json
 import time
+import re
 from common.guardrail_tools import check_context_guardrail, is_pure_load_request
 from common.output_handler import stream_agent_response
 from consultant.tool_parser import extract_tool_requests
@@ -11,6 +12,7 @@ from consultant.change_verifier import verify_answer_changes
 MAX_ANSWERING_VIOLATIONS_PER_TURN = 3
 MAX_CONSECUTIVE_READING_TURNS = 3  # Default consecutive reading turns
 READ_TARGETS_CACHE_SIZE = 5        # Max unique targets before forcing answer
+MAX_NO_PROGRESS_ROUNDS = 3
 
 
 def summarize_loaded_targets(tool_requests):
@@ -76,6 +78,8 @@ def run_consultant_turn(
     state.answering_violations = 0
     state.last_directive = None
     state.consecutive_reading_turns = 0
+    state.no_progress_rounds = 0
+    state.empty_answer_retried = False
 
     if not hasattr(state, 'loaded_targets'):
         state.loaded_targets = set()
@@ -197,6 +201,18 @@ def run_consultant_turn(
                 [f'<tool_call>{json.dumps(req)}</tool_call>' for req in tool_requests])
             state.messages[-1] = {"role": "assistant", "content": perfect_history}
         else:
+            visible = re.sub(r"<think>.*?</think>", "", response_content, flags=re.DOTALL).strip()
+            if not visible and not state.empty_answer_retried:
+                state.empty_answer_retried = True
+                state.messages.pop()  # drop the empty assistant message
+                state.messages.append({
+                    "role": "user",
+                    "content": ("Your last reply was empty. Using the context already loaded above, "
+                                "answer the original request now in plain text. Do not call tools.")
+                })
+                state.expect_plain_text = True
+                continue
+
             _report_changes(response_content, state, on_message)
             fin_msg = "\n💬 [Consult] Agent finished. Awaiting your next question."
             if on_message:
@@ -214,6 +230,11 @@ def run_consultant_turn(
             approval_callback=approval_callback
         )
         executed_new = real_tool_calls_this_turn > calls_before
+
+        if executed_new:
+            state.no_progress_rounds = 0
+        else:
+            state.no_progress_rounds += 1
 
         if combined_results.strip():
             if is_pure_load_request(user_input):
@@ -254,16 +275,16 @@ def run_consultant_turn(
 
             # Force answer once repeated unchanged reads hit the cap or consecutive reading turns hit the limit
             hit_repeat_cap = getattr(state, "force_answering_mode", False)
-            # CHANGED (3/3): same condition for the cap check.
             hit_reading_cap = (
                 bool(read_targets_added_this_turn)
                 and executed_new
                 and state.consecutive_reading_turns >= MAX_CONSECUTIVE_READING_TURNS
             )
+            hit_no_progress = state.no_progress_rounds >= MAX_NO_PROGRESS_ROUNDS
 
-            if hit_repeat_cap or hit_reading_cap:
+            if hit_repeat_cap or hit_reading_cap or hit_no_progress:
                 state.force_answering_mode = False
-                max_read_msg = f"\n🛑 [Consult Guardrail] Maximum consecutive reading turns ({MAX_CONSECUTIVE_READING_TURNS}) reached. Forcing answer."
+                max_read_msg = "\n🛑 [Consult Guardrail] No new information is being retrieved. Forcing answer."
                 if on_message:
                     on_message(max_read_msg)
                 else:
