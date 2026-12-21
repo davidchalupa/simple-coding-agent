@@ -7,26 +7,31 @@ import difflib
 from pathlib import Path
 
 
+LOAD_STATUS_OK = "[LOAD_STATUS: OK]"
+LOAD_STATUS_ERR = "[LOAD_STATUS: ERROR]"
+
 def read_file(filepath, start_line=1, max_lines=100):
     """Reads a file with strict pagination to prevent context window exhaustion.
-    Output includes 1-indexed line numbers so the model can accurately reference
-    exact line ranges later (e.g. for replace_lines)."""
+    Output includes 1-indexed line numbers and a machine-checkable load status
+    prefix so callers can distinguish missing/bad paths from loaded content."""
     try:
         if not os.path.isfile(filepath):
-            return f"Error: '{filepath}' is not a file."
+            return (
+                f"{LOAD_STATUS_ERR} Error: '{filepath}' is not a file or does not exist. "
+                f"Verify the path with list_tree or search_codebase before retrying."
+            )
 
-        with open(filepath, 'r', encoding='utf-8') as f:
+        with open(filepath, "r", encoding="utf-8") as f:
             lines = f.readlines()
 
         total_lines = len(lines)
         start_idx = max(0, int(start_line) - 1)
 
-        # --- UPDATE: Handle -1 for full file read ---
         max_lines_int = int(max_lines)
         if max_lines_int == -1:
             end_idx = total_lines
         else:
-            end_idx = start_idx + max(1, max_lines_int)
+            end_idx = min(total_lines, start_idx + max(1, max_lines_int))
 
         selected_lines = lines[start_idx:end_idx]
         numbered_lines = [
@@ -35,16 +40,23 @@ def read_file(filepath, start_line=1, max_lines=100):
         ]
         content = "\n".join(numbered_lines)
 
-        # Truncation warning only triggers if we haven't reached the end
         if total_lines > end_idx:
-            content += f"\n\n... [TRUNCATED: Lines {end_idx + 1} to {total_lines} remain. Use read_file with start_line={end_idx + 1} if needed] ..."
+            content += (
+                f"\n\n... [TRUNCATED: Lines {end_idx + 1} to {total_lines} remain. "
+                f"Use read_file with start_line={end_idx + 1} if needed] ..."
+            )
 
-        # --- ADDED: Consistent header for identification and hygiene ---
-        header = f"--- File: {filepath} | Lines {start_idx + 1}-{end_idx} of {total_lines} ---\n"
+        header = (
+            f"{LOAD_STATUS_OK} --- File: {filepath} | "
+            f"Lines {start_idx + 1}-{end_idx} of {total_lines} ---\n"
+        )
 
         return header + content
     except Exception as e:
-        return f"Error reading file: {e}"
+        return (
+            f"{LOAD_STATUS_ERR} Error reading file '{filepath}': {e}. "
+            f"Verify the path or permissions before retrying."
+        )
 
 
 def write_file(filepath, content):
@@ -653,39 +665,51 @@ def search_codebase(dir_path=".", query="", is_regex=False, max_matches=50):
 
 
 def read_symbol(filepath: str, symbol_name: str) -> str:
+    """Reads a top-level, class, or nested symbol with explicit missing-file
+    and symbol-not-found load status markers."""
     try:
-        with open(filepath, 'r', encoding='utf-8') as f:
+        if not os.path.isfile(filepath):
+            return (
+                f"{LOAD_STATUS_ERR} Error: '{filepath}' is not a file or does not exist. "
+                f"Cannot read symbol '{symbol_name}'; verify the path with list_tree or search_codebase."
+            )
+
+        with open(filepath, "r", encoding="utf-8") as f:
             source = f.read()
 
-        source_lines = source.splitlines()  # <--- Added to get exact line text
+        source_lines = source.splitlines()
         tree = ast.parse(source)
-        top_level_defs = [n for n in tree.body if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef))]
+        top_level_defs = [
+            n
+            for n in tree.body
+            if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef))
+        ]
 
         for i, node in enumerate(top_level_defs):
             if node.name == symbol_name:
                 start_line = node.lineno
-                end_line = getattr(node, 'end_lineno', start_line)
+                end_line = getattr(node, "end_lineno", start_line)
                 snippet = ast.get_source_segment(source, node)
 
                 next_symbol_hint = ""
                 if i + 1 < len(top_level_defs):
                     next_node = top_level_defs[i + 1]
                     next_line = next_node.lineno
-                    next_line_text = source_lines[next_line - 1].strip()  # <--- Extract text
-
-                    # Update hint to give the EXACT snippet
+                    next_line_text = source_lines[next_line - 1].strip()
                     next_symbol_hint = (
                         f"\nNext symbol after this one: '{next_node.name}' starts at line {next_line}. "
-                        f"If replacing this whole symbol via replace_lines, use end_line={end_line}, "
-                        f"expected_end_snippet=\"{next_line_text}\""
+                        f'If replacing this whole symbol via replace_lines, use end_line={end_line}, '
+                        f'expected_end_snippet="{next_line_text}"'
                     )
                 else:
                     next_symbol_hint = "\nThis is the LAST top-level symbol in the file."
 
-                header = f"--- Symbol: '{symbol_name}' | File: {filepath} | Lines: {start_line}-{end_line} ---"
+                header = (
+                    f"{LOAD_STATUS_OK} --- Symbol: '{symbol_name}' | "
+                    f"File: {filepath} | Lines: {start_line}-{end_line} ---"
+                )
                 return f"{header}\n{snippet}{next_symbol_hint}"
 
-        # Fallback: methods and nested defs ("Class.method" or bare "method")
         def collect(nodes, prefix, found):
             for n in nodes:
                 if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
@@ -700,15 +724,27 @@ def read_symbol(filepath: str, symbol_name: str) -> str:
         if matches:
             parts = []
             for qual, n in matches[:3]:
-                header = f"--- Symbol: '{qual}' | File: {filepath} | Lines: {n.lineno}-{n.end_lineno} ---"
-                parts.append(header + "\n" + "\n".join(source_lines[n.lineno - 1:n.end_lineno]))
+                header = (
+                    f"{LOAD_STATUS_OK} --- Symbol: '{qual}' | "
+                    f"File: {filepath} | Lines: {n.lineno}-{n.end_lineno} ---"
+                )
+                parts.append(
+                    header + "\n" + "\n".join(source_lines[n.lineno - 1 : n.end_lineno])
+                )
             if len(matches) > 3:
-                parts.append(f"[{len(matches) - 3} more matches not shown; use 'Class.method' to be specific]")
+                parts.append(
+                    f"[{len(matches) - 3} more matches not shown; use 'Class.method' to be specific]"
+                )
             return "\n\n".join(parts)
 
-        return f"Error: Symbol '{symbol_name}' not found in {filepath}."
+        return (
+            f"{LOAD_STATUS_ERR} Error: Symbol '{symbol_name}' not found in {filepath}. "
+            f"Use list_symbols to inspect available symbols."
+        )
     except Exception as e:
-        return f"Error parsing {filepath}: {str(e)}"
+        return (
+            f"{LOAD_STATUS_ERR} Error parsing {filepath} for symbol '{symbol_name}': {e}"
+        )
 
 
 def list_symbols(filepath):

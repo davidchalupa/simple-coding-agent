@@ -13,6 +13,70 @@ MAX_ANSWERING_VIOLATIONS_PER_TURN = 3
 MAX_CONSECUTIVE_READING_TURNS = 3  # Default consecutive reading turns
 READ_TARGETS_CACHE_SIZE = 5        # Max unique targets before forcing answer
 MAX_NO_PROGRESS_ROUNDS = 3
+READ_TOOLS = {"read_file", "read_symbol"}
+
+
+def _format_target_label(req):
+    name = req.get("name")
+    args = req.get("args", {}) or {}
+    filepath = args.get("filepath") or "<missing filepath>"
+    symbol = args.get("symbol_name")
+    if name == "read_symbol" and symbol:
+        return f"`{symbol}` from `{os.path.basename(filepath)}`"
+    return f"`{filepath}`"
+
+
+def _partition_load_results(tool_requests, combined_results):
+    succeeded = []
+    failed = []
+
+    read_reqs = [r for r in tool_requests if r.get("name") in READ_TOOLS]
+    if not read_reqs:
+        return succeeded, failed
+
+    # Split combined_results into per-tool blocks if markers exist; otherwise
+    # fall back to scanning for [LOAD_STATUS: ERROR] / [LOAD_STATUS: OK].
+    blocks = re.split(r"(?=^\[LOAD_STATUS:\s*(?:OK|ERROR)\])", combined_results, flags=re.MULTILINE)
+    blocks = [b.strip() for b in blocks if b.strip()]
+
+    if len(blocks) == len(read_reqs):
+        for req, block in zip(read_reqs, blocks):
+            label = _format_target_label(req)
+            if block.startswith("[LOAD_STATUS: ERROR]") or "Error:" in block:
+                failed.append(label)
+            else:
+                succeeded.append(label)
+        return succeeded, failed
+
+    has_err_marker = "[LOAD_STATUS: ERROR]" in combined_results
+    has_ok_marker = "[LOAD_STATUS: OK]" in combined_results
+    if not has_err_marker and not has_ok_marker and "Error:" not in combined_results:
+        return [_format_target_label(r) for r in read_reqs], []
+
+    for req in read_reqs:
+        args = req.get("args", {}) or {}
+        filepath = args.get("filepath") or ""
+        label = _format_target_label(req)
+
+        # Look for lines mentioning this filepath alongside an error marker.
+        matched_err = False
+        for line in combined_results.splitlines():
+            if filepath and filepath in line and (
+                "[LOAD_STATUS: ERROR]" in line
+                or "is not a file" in line
+                or "not found in" in line
+                or "Error reading file" in line
+                or "Error parsing" in line
+            ):
+                matched_err = True
+                break
+
+        if matched_err or (has_err_marker and not has_ok_marker):
+            failed.append(label)
+        else:
+            succeeded.append(label)
+
+    return succeeded, failed
 
 
 def summarize_loaded_targets(tool_requests):
@@ -221,9 +285,6 @@ def run_consultant_turn(
                 print(fin_msg)
             break
 
-        # CHANGED (1/3): remember the counter before processing, so we can tell
-        # whether this round actually executed anything new (cache hits and
-        # slices served from an already loaded file don't increment it).
         calls_before = real_tool_calls_this_turn
         combined_results, real_tool_calls_this_turn = process_tool_requests(
             state, response_content, tool_requests, real_tool_calls_this_turn,
@@ -236,17 +297,27 @@ def run_consultant_turn(
         else:
             state.no_progress_rounds += 1
 
+        succeeded_loads, failed_loads = _partition_load_results(tool_requests, combined_results)
+
         if combined_results.strip():
             if is_pure_load_request(user_input):
                 state.messages.append({
                     "role": "user",
                     "content": f"Tool Execution Results:\n{combined_results.strip()}"
                 })
-                summary = summarize_loaded_targets(tool_requests)
-                synthesized_answer = (
-                    f"Context loaded — {summary} is now available. "
-                    f"What would you like to do next?"
-                )
+
+                if failed_loads:
+                    parts = [f"Failed to load: {', '.join(failed_loads)} (missing file, wrong path, or symbol not found)."]
+                    if succeeded_loads:
+                        parts.append(f"Loaded: {', '.join(succeeded_loads)}.")
+                    synthesized_answer = " ".join(parts) + " Check the path and try again."
+                else:
+                    summary = summarize_loaded_targets(tool_requests)
+                    synthesized_answer = (
+                        f"Context loaded — {summary} is now available. "
+                        f"What would you like to do next?"
+                    )
+
                 if on_chunk:
                     on_chunk(synthesized_answer)
                 else:
@@ -268,12 +339,9 @@ def run_consultant_turn(
                 if name == "read_file" and filepath:
                     read_targets_added_this_turn.add(filepath)
 
-            # CHANGED (2/3): count a reading round only if something was actually
-            # executed. Duplicates and slices served from the cache don't count.
             if read_targets_added_this_turn and executed_new:
                 state.consecutive_reading_turns += 1
 
-            # Force answer once repeated unchanged reads hit the cap or consecutive reading turns hit the limit
             hit_repeat_cap = getattr(state, "force_answering_mode", False)
             hit_reading_cap = (
                 bool(read_targets_added_this_turn)
@@ -302,14 +370,19 @@ def run_consultant_turn(
                 state.last_directive = directive
                 continue
 
-            # Track loaded targets for diversity (add to set if not already there)
             if hasattr(state, 'loaded_targets'):
                 for target in read_targets_added_this_turn:
                     state.loaded_targets.add(target)
 
+            results_payload = f"Tool Execution Results:\n{combined_results.strip()}"
+            if failed_loads and not state.expect_plain_text:
+                results_payload += (
+                    f"\n\n[Load Feedback]: Failed targets: {', '.join(failed_loads)}. "
+                    f"Confirm exact paths with list_tree or search_codebase, or check symbols with list_symbols before retrying."
+                )
             state.messages.append({
                 "role": "user",
-                "content": f"Tool Execution Results:\n{combined_results.strip()}"
+                "content": results_payload
             })
         else:
             state.messages.append({
