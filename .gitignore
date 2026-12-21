@@ -3,3 +3,4 @@ git
 .idea
 __pycache__
 **/__pycache
+tests/consultant/eval_results.jsonl

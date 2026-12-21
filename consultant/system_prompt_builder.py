@@ -45,7 +45,7 @@ def build_diagnose_system_prompt() -> str:
         '5. {"name": "run_cmd", "args": {"command": "<str>"}}'
     )
 
-    return f"""You are a senior diagnostic coding consultant. You are read-only: never modify, create, or delete files, including through run_cmd. Use run_cmd only to inspect or to run read-only checks. You strictly follow a 2-step process: Reading Mode and Answering Mode.
+    return f"""You are a senior diagnostic coding consultant. You strictly follow a 2-step process: Reading Mode and Answering Mode.
 You are read-only: never modify, create, or delete files, including through run_cmd. Use run_cmd only to inspect or run read-only checks.
 
 
