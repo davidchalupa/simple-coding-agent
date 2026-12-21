@@ -189,10 +189,15 @@ def run_consultant_turn(
                 print(fin_msg)
             break
 
+        # CHANGED (1/3): remember the counter before processing, so we can tell
+        # whether this round actually executed anything new (cache hits and
+        # slices served from an already loaded file don't increment it).
+        calls_before = real_tool_calls_this_turn
         combined_results, real_tool_calls_this_turn = process_tool_requests(
             state, response_content, tool_requests, real_tool_calls_this_turn,
             approval_callback=approval_callback
         )
+        executed_new = real_tool_calls_this_turn > calls_before
 
         if combined_results.strip():
             if is_pure_load_request(user_input):
@@ -226,14 +231,17 @@ def run_consultant_turn(
                 if name == "read_file" and filepath:
                     read_targets_added_this_turn.add(filepath)
 
-            # Increment counter only for actual file reads
-            if read_targets_added_this_turn:
+            # CHANGED (2/3): count a reading round only if something was actually
+            # executed. Duplicates and slices served from the cache don't count.
+            if read_targets_added_this_turn and executed_new:
                 state.consecutive_reading_turns += 1
 
             # Force answer once repeated unchanged reads hit the cap or consecutive reading turns hit the limit
             hit_repeat_cap = getattr(state, "force_answering_mode", False)
+            # CHANGED (3/3): same condition for the cap check.
             hit_reading_cap = (
                 bool(read_targets_added_this_turn)
+                and executed_new
                 and state.consecutive_reading_turns >= MAX_CONSECUTIVE_READING_TURNS
             )
 

@@ -807,3 +807,103 @@ def find_usages(dir_path=".", name="", max_per_group=25):
             extra = f"\n... {len(items) - max_per_group} more" if len(items) > max_per_group else ""
             sections.append(f"[{kind}] ({len(items)})\n" + "\n".join(items[:max_per_group]) + extra)
     return "\n\n".join(sections) if sections else f"No usages of '{name}' found in {dir_path}."
+
+
+def show_calls(dir_path=".", name="", max_calls=30):
+    """Every call site of a function/method, with each argument bound to the parameter
+    name from the definition. Makes 'value of kind A passed where kind B is expected'
+    visible without simulating the code."""
+    if not name:
+        return "Error: 'name' must not be empty."
+    base = Path(dir_path).resolve()
+    if not base.is_dir():
+        return f"Error: '{dir_path}' is not a valid directory."
+
+    defs, calls = [], []
+
+    def rel_path(fp):
+        try:
+            return fp.relative_to(Path.cwd())
+        except ValueError:
+            return fp.relative_to(base)
+
+    def short(node):
+        return ast.unparse(node).replace("\n", " ")[:60]
+
+    def visit(node, scope, in_class, rel):
+        for child in ast.iter_child_nodes(node):
+            new_scope, child_in_class = scope, in_class
+            if isinstance(child, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                if child.name == name:
+                    params = [a.arg for a in child.args.posonlyargs + child.args.args]
+                    if in_class and params and params[0] in ("self", "cls"):
+                        params = params[1:]
+                    defs.append((rel, child.lineno, params))
+                new_scope, child_in_class = scope + [child.name], False
+            elif isinstance(child, ast.ClassDef):
+                new_scope, child_in_class = scope + [child.name], True
+            elif isinstance(child, ast.Call):
+                f = child.func
+                fname = f.id if isinstance(f, ast.Name) else f.attr if isinstance(f, ast.Attribute) else None
+                if fname == name:
+                    calls.append((rel, child.lineno, ".".join(scope) or "<module>", child))
+            visit(child, new_scope, child_in_class, rel)
+
+    for root, dirs, files in os.walk(base):
+        dirs[:] = [d for d in dirs if d not in IGNORE_DIRS and not d.startswith('.')]
+        for fname in files:
+            if not fname.endswith(".py"):
+                continue
+            fp = Path(root) / fname
+            try:
+                tree = ast.parse(fp.read_text(encoding="utf-8"))
+            except Exception:
+                continue
+            visit(tree, [], False, rel_path(fp))
+
+    if not defs and not calls:
+        return f"No definition or calls of '{name}' found in {dir_path}."
+
+    params = defs[0][2] if defs else []
+    out = []
+    for rel, line, p in defs:
+        out.append(f"def {name}({', '.join(p)})   [{rel}:{line}]")
+    if len(defs) > 1:
+        out.append(f"[note: {len(defs)} definitions share this name; arguments below are bound to the first]")
+
+    out.append(f"\n{len(calls)} call site(s):")
+    for rel, line, scope, call in calls[:max_calls]:
+        parts = []
+        for i, arg in enumerate(call.args):
+            if isinstance(arg, ast.Starred):
+                parts.append(f"*{short(arg.value)}")
+            else:
+                label = params[i] if i < len(params) else f"arg{i}"
+                parts.append(f"{label}={short(arg)}")
+        for kw in call.keywords:
+            parts.append(f"{kw.arg or '**'}={short(kw.value)}")
+        out.append(f"  {rel}:{line} in {scope}: " + "  ".join(parts))
+    if len(calls) > max_calls:
+        out.append(f"  ... {len(calls) - max_calls} more")
+    return "\n".join(out)
+
+
+def call_digest(filepath, dir_path=".", max_funcs=15, max_lines=45):
+    """Compact call-site summary for the functions defined in a file, appended to full reads."""
+    try:
+        tree = ast.parse(Path(filepath).read_text(encoding="utf-8"))
+    except Exception:
+        return ""
+    names = [n.name for n in ast.walk(tree)
+             if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef)) and not n.name.startswith("__")]
+    blocks = []
+    for nm in names[:max_funcs]:
+        res = show_calls(dir_path, nm, max_calls=4)
+        if "0 call site(s)" in res or "call site(s)" not in res:
+            continue
+        blocks.append(res)
+    if not blocks:
+        return ""
+    lines = "\n\n".join(blocks).splitlines()[:max_lines]
+    return ("[Auto-generated call sites for functions defined above: shows which argument "
+            "expression is bound to which parameter name. Use as evidence.]\n" + "\n".join(lines))

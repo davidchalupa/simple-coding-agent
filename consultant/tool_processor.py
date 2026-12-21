@@ -1,12 +1,14 @@
 import os
 from common.execute_tool import execute_tool
 from common.display_tools import format_tool_args_for_display
+from common.tool_definitions import call_digest
 
 # Must match the tool names actually defined in build_consultant_system_prompt().
 # Anything outside this set is a hallucinated tool (e.g. "load_file") and gets
 # rejected the same way forbidden_tools are, rather than reaching execute_tool.
 KNOWN_TOOLS = frozenset({"list_tree", "search_codebase", "read_file", "read_symbol", "run_cmd"})
 MAX_REPEAT_CACHE_HITS = 2
+ENABLE_CALL_DIGEST = False  # experimental: appends call sites to full .py reads in think mode
 
 
 def _file_mtime_ns(filepath: str):
@@ -70,6 +72,20 @@ def process_tool_requests(state, response_content, tool_requests, real_tool_call
                 state.repeat_cache_hits[cache_key] = 0
                 state.consult_read_cache.pop(cache_key, None)
 
+            if tool_name == "read_file" and filepath and cache_key not in state.consult_read_cache and not file_modified:
+                full_key = next((k for k in state.consult_read_cache
+                                 if k[0] == "read_file" and k[1] == filepath
+                                 and k[4] == -1 and k[3] in (None, 1)), None)
+                if full_key:
+                    start = int(tool_args.get("start_line") or 1)
+                    n = int(tool_args.get("max_lines", 75))
+                    stop = start + n if n > 0 else 10 ** 9
+                    picked = [l for l in state.consult_read_cache[full_key].splitlines()
+                              if l[:5].strip().isdigit() and start <= int(l[:5]) < stop]
+                    combined_results += (f"Result for read_file (served from the copy already in context):\n"
+                                         f"--- File: {filepath} | from line {start} ---\n" + "\n".join(picked) + "\n\n")
+                    continue
+
             if cache_key in state.consult_read_cache and not file_modified:
                 hits = state.repeat_cache_hits.get(cache_key, 0) + 1
                 state.repeat_cache_hits[cache_key] = hits
@@ -109,6 +125,15 @@ def process_tool_requests(state, response_content, tool_requests, real_tool_call
 
         if approval == 'y':
             tool_result, tool_reinforcement, _ = execute_tool(tool_name, tool_args, is_split_mode=False)
+
+            if ENABLE_CALL_DIGEST and (tool_name == "read_file" and state.active_mode == "think"
+                    and str(tool_args.get("max_lines")) == "-1"
+                    and str(tool_args.get("filepath", "")).endswith(".py")
+                    and not tool_result.startswith("Error")):
+                digest = call_digest(tool_args["filepath"], state.session_cwd)
+                if digest:
+                    tool_result += "\n\n" + digest
+
             real_tool_calls_this_turn += 1
             print(f"⚙️  Tool execution finished.") if approval_callback is None else None
 

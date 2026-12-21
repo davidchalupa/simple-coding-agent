@@ -8,7 +8,8 @@ from common.tool_definitions import (
     run_cmd,
     list_tree,
     search_codebase,
-    read_symbol
+    read_symbol,
+    show_calls,
 )
 
 from coding_agent import native_linter
@@ -65,6 +66,9 @@ def execute_tool_without_rollback(tool_name, tool_args, is_split_mode):
         is_re = tool_args.get("is_regex", False)
         m_matches = tool_args.get("max_matches", 50)
         tool_result = search_codebase(dir_path=d_path, query=qry, is_regex=is_re, max_matches=m_matches)
+
+    elif tool_name == "show_calls":
+        tool_result = show_calls(dir_path=tool_args.get("dir_path", "."), name=tool_args.get("name", ""))
 
     elif tool_name == "write_file":
         file_was_modified = True
