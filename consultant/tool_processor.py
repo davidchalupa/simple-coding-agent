@@ -99,13 +99,12 @@ def process_tool_requests(state, response_content, tool_requests, real_tool_call
                     )
                     continue
 
-                if compact_cache_hits:
-                    combined_results += (
-                        f"Note: {tool_name} result for {filepath} is already available from "
-                        f"earlier in this session and will automatically be included in the analysis.\n\n"
-                    )
+                if hits == 1:
+                    combined_results += (f"Result for {tool_name}:\n[Note: Content already loaded in context history]\n"
+                                         f"{state.consult_read_cache[cache_key]}\n\n")
                 else:
-                    combined_results += f"Result for {tool_name}:\n[Note: Content already loaded in context history]\n{state.consult_read_cache[cache_key]}\n\n"
+                    combined_results += (f"Note: {tool_name} for {filepath} was already loaded earlier in this "
+                                         f"conversation and has not changed. Use the copy above; do not read it again.\n\n")
                 continue
 
         if real_tool_calls_this_turn >= state.max_tool_calls_per_turn:
