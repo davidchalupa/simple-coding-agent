@@ -228,6 +228,9 @@ def run_consultant_turn(
 
         if is_reasoner:
             stream_kwargs["repeat_penalty"] = 1.15
+            # Experimental for now: reasoner might benefit from a higher temperature - already at 0.1 we see
+            # quite a variation in results so a higher temperature might actually introduce good randomness
+            stream_kwargs["temperature"] = 0.6
             stream_kwargs["enforce_duplicate_payload_check"] = False
 
         state.last_turn_timestamp = time.time()
@@ -323,7 +326,7 @@ def run_consultant_turn(
             )
             state.messages[-1] = {"role": "assistant", "content": perfect_history}
         else:
-            visible = re.sub(r"<think>.*?</think>", "", response_content, flags=re.DOTALL).strip()
+            visible = re.sub(r"<think>.*?(?:</think>|\Z)", "", response_content, flags=re.DOTALL).strip()
             if not visible and not state.empty_answer_retried:
                 state.empty_answer_retried = True
                 state.messages.pop()
