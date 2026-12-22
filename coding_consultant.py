@@ -32,13 +32,18 @@ class ConsultantState:
         self.kv_quantization_type = parsed_args["kv_quantization_type"]
         self.models_dir = Path(__file__).resolve().parent / "models"
 
-        # Enables KV Cache persistence
+        # Enables KV Cache persistence`
         self.cache_persistence_enabled = True
 
         # Tracks the active state: "code" (default) or "think"
         self.active_mode = "code"
 
+        self.repeat_cache_hits = {}
+        self.read_file_mtimes = {}
+        self.loaded_targets = set()
+
         self.expect_plain_text = False
+        self.force_answering_mode = False
         self.answering_violations = 0
         self.last_directive = None
 
@@ -51,6 +56,22 @@ class ConsultantState:
         # stats / telemetry
         self.last_turn_timestamp = None  # Track when last response started
         self.turn_start_tokens = 0  # Token count at start of turn
+
+    def reset_session(self):
+        """Clears everything that belongs to one conversation. Model and CLI settings are kept.
+        state.messages is not touched here: main() initializes it."""
+        self.consult_read_cache = {}
+        self.repeat_cache_hits = {}
+        self.read_file_mtimes = {}
+        self.loaded_targets = set()
+        self.active_mode = "code"
+        self.expect_plain_text = False
+        self.force_answering_mode = False
+        self.answering_violations = 0
+        self.last_directive = None
+        self.consecutive_reading_turns = 0
+        self.last_turn_timestamp = None
+        self.turn_start_tokens = 0
 
 
 parsed_args = parse_cli_arguments(MODEL_REGISTRY.keys(), requires_explicit_reasoning_model=False)
@@ -165,6 +186,14 @@ def handle_prepare_macro(state, user_input, coder_system_prompt, reasoner_system
     return False
 
 
+def debug_history(state):
+    """Set CONSULT_DEBUG_HISTORY=1 to print the shape of the conversation the model actually sees."""
+    roles = [m["role"] for m in state.messages]
+    doubles = sum(1 for a, b in zip(roles, roles[1:]) if a == b == "assistant")
+    tail = [(m["role"], len(m["content"])) for m in state.messages[-8:]]
+    print(f"\n🔬 [Debug] {len(roles)} messages, {doubles} back-to-back assistant pairs; last 8 (role, chars): {tail}")
+
+
 def main_loop(state, coder_system_prompt, reasoner_system_prompt, switcher):
     while True:
         user_input = get_user_prompt()
@@ -226,6 +255,8 @@ def main_loop(state, coder_system_prompt, reasoner_system_prompt, switcher):
         except Exception as e:
             print(f"\n[Error during generation]: {e}")
         finally:
+            if os.environ.get("CONSULT_DEBUG_HISTORY"):
+                debug_history(state)
             render_token_footer(state.messages, llm, context_window)
             state.last_turn_timestamp = None
             state.turn_start_tokens = 0

@@ -116,10 +116,9 @@ def run_read_only_coding_task_test(
 
         # State Injection (copy queue so parametrized/reused inputs are not mutated)
         queued_inputs = list(input_queue)
-        coding_consultant.state.consult_read_cache.clear()
+        coding_consultant.state.reset_session()
         coding_consultant.state.session_cwd = repo_sandbox
         coding_consultant.state.force_testing = True
-        coding_consultant.state.active_mode = "code"
 
         safety_counter = {"calls": 0, "max_calls": max_calls_limit}
 
