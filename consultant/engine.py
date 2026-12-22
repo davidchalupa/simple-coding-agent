@@ -13,6 +13,7 @@ MAX_ANSWERING_VIOLATIONS_PER_TURN = 3
 MAX_CONSECUTIVE_READING_TURNS = 3  # Default consecutive reading turns
 READ_TARGETS_CACHE_SIZE = 5        # Max unique targets before forcing answer
 MAX_NO_PROGRESS_ROUNDS = 3
+MAX_PATH_RECOVERY_ATTEMPTS = 2
 READ_TOOLS = {"read_file", "read_symbol"}
 
 
@@ -35,7 +36,7 @@ def _partition_load_results(tool_requests, combined_results):
         return succeeded, failed
 
     # Split combined_results into per-tool blocks if markers exist; otherwise
-    # fall back to scanning for [LOAD_STATUS: ERROR] / [LOAD_STATUS: OK].
+    # fall back to per-filepath error scanning without blanket-failing siblings.
     blocks = re.split(r"(?=^\[LOAD_STATUS:\s*(?:OK|ERROR)\])", combined_results, flags=re.MULTILINE)
     blocks = [b.strip() for b in blocks if b.strip()]
 
@@ -58,7 +59,6 @@ def _partition_load_results(tool_requests, combined_results):
         filepath = args.get("filepath") or ""
         label = _format_target_label(req)
 
-        # Look for lines mentioning this filepath alongside an error marker.
         matched_err = False
         for line in combined_results.splitlines():
             if filepath and filepath in line and (
@@ -71,12 +71,56 @@ def _partition_load_results(tool_requests, combined_results):
                 matched_err = True
                 break
 
-        if matched_err or (has_err_marker and not has_ok_marker):
+        if matched_err:
             failed.append(label)
         else:
             succeeded.append(label)
 
+    # If a single read request returned an error block with no filepath echo, mark it failed.
+    if not failed and not succeeded and has_err_marker and len(read_reqs) == 1:
+        failed.append(_format_target_label(read_reqs[0]))
+
     return succeeded, failed
+
+
+def _extract_failed_basenames(tool_requests, failed_labels):
+    failed_set = set(failed_labels)
+    basenames = []
+    for req in tool_requests:
+        if req.get("name") not in READ_TOOLS:
+            continue
+        label = _format_target_label(req)
+        filepath = (req.get("args") or {}).get("filepath") or ""
+        base = os.path.basename(filepath)
+        if label in failed_set and base and base not in basenames:
+            basenames.append(base)
+    return basenames
+
+
+def _build_path_recovery_hint(state, tool_requests, failed_loads):
+    if not failed_loads:
+        return "", False
+
+    state.failed_targets.update(failed_loads)
+    basenames = _extract_failed_basenames(tool_requests, failed_loads)
+    hint_files = ", ".join(f"`{b}`" for b in basenames) if basenames else "the target file"
+    failed_list = ", ".join(sorted(state.failed_targets))
+
+    if state.path_recovery_attempts < MAX_PATH_RECOVERY_ATTEMPTS:
+        state.path_recovery_attempts += 1
+        hint = (
+            f"\n\n[Path Recovery {state.path_recovery_attempts}/{MAX_PATH_RECOVERY_ATTEMPTS}]: "
+            f"Do NOT retry already-failed paths ({failed_list}). "
+            f"Use `search_codebase` or `list_tree` to find the real location of {hint_files}, "
+            f"then call `read_file` on the confirmed path."
+        )
+        return hint, True
+
+    hint = (
+        f"\n\n[Path Recovery Exhausted]: Could not resolve {', '.join(failed_loads)} "
+        f"after {MAX_PATH_RECOVERY_ATTEMPTS} recovery attempts. Report it as missing/unresolved."
+    )
+    return hint, False
 
 
 def summarize_loaded_targets(tool_requests):
@@ -117,6 +161,13 @@ def _report_changes(answer_text, state, on_message):
             print("\n" + report)
 
 
+def _emit_message(text, on_message):
+    if on_message:
+        on_message(text)
+    else:
+        print(text)
+
+
 def run_consultant_turn(
     state,
     user_input,
@@ -130,9 +181,13 @@ def run_consultant_turn(
     stop_event=None
 ):
     """Unified execution loop containing all guardrails, violations tracking, and tool caps."""
+    pure_load = is_pure_load_request(user_input)
     msg_content = user_input
-    if is_pure_load_request(user_input):
-        msg_content += "\n\n[NOTE: If multiple files or targets are requested above, you MUST issue a separate <tool_call> for EACH file or target in this single response.]"
+    if pure_load:
+        msg_content += (
+            "\n\n[NOTE: If multiple files or targets are requested above, you MUST issue a "
+            "separate <tool_call> for EACH file or target in this single response.]"
+        )
 
     state.messages.append({"role": "user", "content": msg_content})
 
@@ -144,8 +199,11 @@ def run_consultant_turn(
     state.consecutive_reading_turns = 0
     state.no_progress_rounds = 0
     state.empty_answer_retried = False
+    state.failed_targets = set()
+    state.path_recovery_attempts = 0
+    pure_load_accumulated_ok = []
 
-    if not hasattr(state, 'loaded_targets'):
+    if not hasattr(state, "loaded_targets"):
         state.loaded_targets = set()
 
     while True:
@@ -154,11 +212,13 @@ def run_consultant_turn(
         stream_kwargs = {}
         if on_chunk:
             step_content = []
+
             def step_on_chunk(text):
                 step_content.append(text)
                 current_text = "".join(step_content)
                 if "<tool_call>" not in current_text:
                     on_chunk(text)
+
             stream_kwargs["agent_label"] = ""
             stream_kwargs["on_chunk"] = step_on_chunk
             if on_status:
@@ -191,12 +251,11 @@ def run_consultant_turn(
         if tool_requests:
             if state.expect_plain_text:
                 state.answering_violations += 1
-                violation_msg = (f"\n🛑 [Consult Guardrail] Model attempted tool call(s) in Answering Mode "
-                                 f"(violation {state.answering_violations}/{MAX_ANSWERING_VIOLATIONS_PER_TURN}). Blocked.")
-                if on_message:
-                    on_message(violation_msg)
-                else:
-                    print(violation_msg)
+                _emit_message(
+                    f"\n🛑 [Consult Guardrail] Model attempted tool call(s) in Answering Mode "
+                    f"(violation {state.answering_violations}/{MAX_ANSWERING_VIOLATIONS_PER_TURN}). Blocked.",
+                    on_message,
+                )
 
                 if state.answering_violations >= MAX_ANSWERING_VIOLATIONS_PER_TURN:
                     reminder = state.last_directive or (
@@ -205,15 +264,16 @@ def run_consultant_turn(
                     )
                     state.messages.append({
                         "role": "user",
-                        "content": (f"{reminder}\n\nDo not call any tools, and do not mention tools, "
-                                    "rules, states, or these instructions — just give the answer "
-                                    "as you would to a colleague.")
+                        "content": (
+                            f"{reminder}\n\nDo not call any tools, and do not mention tools, "
+                            "rules, states, or these instructions — just give the answer "
+                            "as you would to a colleague."
+                        ),
                     })
-                    forced_msg = "\n💬 [Consult] Forcing plain-text answer after repeated Answering Mode violations."
-                    if on_message:
-                        on_message(forced_msg)
-                    else:
-                        print(forced_msg)
+                    _emit_message(
+                        "\n💬 [Consult] Forcing plain-text answer after repeated Answering Mode violations.",
+                        on_message,
+                    )
 
                     check_context_guardrail(state.messages, llm, context_window)
                     try:
@@ -236,17 +296,12 @@ def run_consultant_turn(
                             else:
                                 state.messages.append({"role": "assistant", "content": response_content})
                                 _report_changes(response_content, state, on_message)
-                                fin_msg = "\n💬 [Consult] Agent finished (forced). Awaiting your next question."
-                                if on_message:
-                                    on_message(fin_msg)
-                                else:
-                                    print(fin_msg)
+                                _emit_message(
+                                    "\n💬 [Consult] Agent finished (forced). Awaiting your next question.",
+                                    on_message,
+                                )
                     except Exception as e:
-                        err_str = f"\n[Error during forced generation]: {e}"
-                        if on_message:
-                            on_message(err_str)
-                        else:
-                            print(err_str)
+                        _emit_message(f"\n[Error during forced generation]: {e}", on_message)
                     break
 
                 reminder = state.last_directive or (
@@ -255,34 +310,35 @@ def run_consultant_turn(
                 )
                 state.messages.append({
                     "role": "user",
-                    "content": (f"{reminder}\n\nNo need to fetch anything again — everything needed "
-                                "is already above. Answer now, directly and in plain text, without "
-                                "mentioning tools, rules, or these instructions.")
+                    "content": (
+                        f"{reminder}\n\nNo need to fetch anything again — everything needed "
+                        "is already above. Answer now, directly and in plain text, without "
+                        "mentioning tools, rules, or these instructions."
+                    ),
                 })
                 continue
 
             perfect_history = "\n".join(
-                [f'<tool_call>{json.dumps(req)}</tool_call>' for req in tool_requests])
+                [f"<tool_call>{json.dumps(req)}</tool_call>" for req in tool_requests]
+            )
             state.messages[-1] = {"role": "assistant", "content": perfect_history}
         else:
             visible = re.sub(r"<think>.*?</think>", "", response_content, flags=re.DOTALL).strip()
             if not visible and not state.empty_answer_retried:
                 state.empty_answer_retried = True
-                state.messages.pop()  # drop the empty assistant message
+                state.messages.pop()
                 state.messages.append({
                     "role": "user",
-                    "content": ("Your last reply was empty. Using the context already loaded above, "
-                                "answer the original request now in plain text. Do not call tools.")
+                    "content": (
+                        "Your last reply was empty. Using the context already loaded above, "
+                        "answer the original request now in plain text. Do not call tools."
+                    ),
                 })
                 state.expect_plain_text = True
                 continue
 
             _report_changes(response_content, state, on_message)
-            fin_msg = "\n💬 [Consult] Agent finished. Awaiting your next question."
-            if on_message:
-                on_message(fin_msg)
-            else:
-                print(fin_msg)
+            _emit_message("\n💬 [Consult] Agent finished. Awaiting your next question.", on_message)
             break
 
         calls_before = real_tool_calls_this_turn
@@ -292,24 +348,43 @@ def run_consultant_turn(
         )
         executed_new = real_tool_calls_this_turn > calls_before
 
-        if executed_new:
+        succeeded_loads, failed_loads = _partition_load_results(tool_requests, combined_results)
+        has_read_calls = any(r.get("name") in READ_TOOLS for r in tool_requests)
+        had_successful_read = bool(succeeded_loads) or (has_read_calls and not failed_loads and executed_new)
+
+        if executed_new and (had_successful_read or not has_read_calls):
             state.no_progress_rounds = 0
         else:
             state.no_progress_rounds += 1
 
-        succeeded_loads, failed_loads = _partition_load_results(tool_requests, combined_results)
+        recovery_hint, can_retry_path = _build_path_recovery_hint(state, tool_requests, failed_loads)
 
         if combined_results.strip():
-            if is_pure_load_request(user_input):
+            if pure_load:
+                for lbl in succeeded_loads:
+                    if lbl not in pure_load_accumulated_ok:
+                        pure_load_accumulated_ok.append(lbl)
+
                 state.messages.append({
                     "role": "user",
-                    "content": f"Tool Execution Results:\n{combined_results.strip()}"
+                    "content": f"Tool Execution Results:\n{combined_results.strip()}{recovery_hint}",
                 })
 
+                if failed_loads and can_retry_path and real_tool_calls_this_turn < state.max_tool_calls_per_turn:
+                    _emit_message(
+                        f"\n🔎 [Consult] Path miss on {', '.join(failed_loads)}; retrying discovery/load "
+                        f"({state.path_recovery_attempts}/{MAX_PATH_RECOVERY_ATTEMPTS}).",
+                        on_message,
+                    )
+                    continue
+
                 if failed_loads:
-                    parts = [f"Failed to load: {', '.join(failed_loads)} (missing file, wrong path, or symbol not found)."]
-                    if succeeded_loads:
-                        parts.append(f"Loaded: {', '.join(succeeded_loads)}.")
+                    parts = [
+                        f"Failed to load: {', '.join(failed_loads)} "
+                        f"(missing file, wrong path, or symbol not found)."
+                    ]
+                    if pure_load_accumulated_ok:
+                        parts.append(f"Loaded: {', '.join(pure_load_accumulated_ok)}.")
                     synthesized_answer = " ".join(parts) + " Check the path and try again."
                 else:
                     summary = summarize_loaded_targets(tool_requests)
@@ -329,15 +404,14 @@ def run_consultant_turn(
                 state.last_directive = None
                 break
 
-            # Track unique read targets for diversity check
             read_targets_added_this_turn = set()
             for req in tool_requests:
                 name = req.get("name")
-                filepath = req.get("args", {}).get("filepath") if "args" in req else None
-
-                # Only track file reads (not list_tree, search_codebase which are discovery)
+                filepath = (req.get("args") or {}).get("filepath")
                 if name == "read_file" and filepath:
-                    read_targets_added_this_turn.add(filepath)
+                    label = _format_target_label(req)
+                    if label not in failed_loads:
+                        read_targets_added_this_turn.add(filepath)
 
             if read_targets_added_this_turn and executed_new:
                 state.consecutive_reading_turns += 1
@@ -352,47 +426,44 @@ def run_consultant_turn(
 
             if hit_repeat_cap or hit_reading_cap or hit_no_progress:
                 state.force_answering_mode = False
-                max_read_msg = "\n🛑 [Consult Guardrail] No new information is being retrieved. Forcing answer."
-                if on_message:
-                    on_message(max_read_msg)
-                else:
-                    print(max_read_msg)
+                _emit_message(
+                    "\n🛑 [Consult Guardrail] No new information is being retrieved. Forcing answer.",
+                    on_message,
+                )
 
                 directive = (
-                    f'[SYSTEM DIRECTIVE: Maximum reading rounds reached. Fulfill the user\'s explicit request now: '
+                    f"[SYSTEM DIRECTIVE: Maximum reading rounds reached. Fulfill the user's explicit request now: "
                     f'"{user_input}". Provide the complete solution or answer directly. DO NOT output any tool calls.]'
                 )
                 state.messages.append({
                     "role": "user",
-                    "content": f"Tool Execution Results:\n{combined_results.strip()}\n\n{directive}"
+                    "content": f"Tool Execution Results:\n{combined_results.strip()}{recovery_hint}\n\n{directive}",
                 })
                 state.expect_plain_text = True
                 state.last_directive = directive
                 continue
 
-            if hasattr(state, 'loaded_targets'):
-                for target in read_targets_added_this_turn:
-                    state.loaded_targets.add(target)
+            if hasattr(state, "loaded_targets"):
+                state.loaded_targets.update(read_targets_added_this_turn)
 
             results_payload = f"Tool Execution Results:\n{combined_results.strip()}"
-            if failed_loads and not state.expect_plain_text:
+            if recovery_hint:
+                results_payload += recovery_hint
+            elif failed_loads and not state.expect_plain_text:
                 results_payload += (
                     f"\n\n[Load Feedback]: Failed targets: {', '.join(failed_loads)}. "
                     f"Confirm exact paths with list_tree or search_codebase, or check symbols with list_symbols before retrying."
                 )
-            state.messages.append({
-                "role": "user",
-                "content": results_payload
-            })
+            state.messages.append({"role": "user", "content": results_payload})
         else:
             state.messages.append({
                 "role": "user",
-                "content": "Tool Execution Results:\n(no output was produced; the tool call was skipped or empty)"
+                "content": "Tool Execution Results:\n(no output was produced; the tool call was skipped or empty)",
             })
 
         if real_tool_calls_this_turn >= state.max_tool_calls_per_turn:
             state.messages.append({
                 "role": "user",
-                "content": "Tool limit reached for this turn. Provide your final answer in plain text based on the retrieved context."
+                "content": "Tool limit reached for this turn. Provide your final answer in plain text based on the retrieved context.",
             })
             state.expect_plain_text = True
