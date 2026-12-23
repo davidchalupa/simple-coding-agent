@@ -8,6 +8,8 @@ from consultant.tool_parser import extract_tool_requests
 from consultant.tool_processor import process_tool_requests
 from consultant.guardrail_tools import sanitize_response
 from consultant.change_verifier import verify_answer_changes
+from consultant.question_retrieval import retrieve_for_question, ENABLE_QUESTION_RETRIEVAL
+
 
 MAX_ANSWERING_VIOLATIONS_PER_TURN = 3
 MAX_CONSECUTIVE_READING_TURNS = 3  # Default consecutive reading turns
@@ -187,6 +189,17 @@ def run_consultant_turn(
     pure_load = is_pure_load_request(user_input)
     msg_content = user_input
     if pure_load:
+        if is_reasoner and not pure_load and ENABLE_QUESTION_RETRIEVAL:
+            try:
+                retrieved_block, retrieved_labels = retrieve_for_question(user_input, state)
+            except Exception as e:
+                retrieved_block, retrieved_labels = "", []
+                _emit_message(f"\n⚠️ [Consult] Retrieval skipped: {e}", on_message)
+            if retrieved_block:
+                msg_content += "\n\n" + retrieved_block
+                _emit_message("\n🔎 [Consult] Auto-retrieved candidates for your question: "
+                              + ", ".join(retrieved_labels), on_message)
+
         msg_content += (
             "\n\n[NOTE: If multiple files or targets are requested above, you MUST issue a "
             "separate <tool_call> for EACH file or target in this single response.]"
