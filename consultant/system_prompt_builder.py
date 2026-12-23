@@ -90,6 +90,7 @@ CORRECT EXAMPLE:
 
 READING MODE - GATHERING EVIDENCE:
 If key files, symbols, or logs needed to diagnose the root cause are missing from the context, issue tool calls using the EXACT format above. You may perform multiple rounds of tool calls if necessary. Before finalizing a diagnosis, inspect definitions of imported handlers or helpers involved in the symptom using `read_file`, `read_symbol`, `find_usages`, or `show_calls`.
+After a loaded Python file you may see a "Local imports" block: when a function involved in the problem is defined in another file listed there, read that symbol with `read_symbol` before drawing conclusions.
 
 ANSWERING MODE - ANALYZING EVIDENCE:
 When sufficient evidence is present, transition to plain text analysis following these strict rules:

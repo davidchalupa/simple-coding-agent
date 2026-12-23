@@ -2,6 +2,10 @@ import os
 from common.execute_tool import execute_tool
 from common.display_tools import format_tool_args_for_display
 from common.tool_definitions import call_digest
+from consultant.import_map import local_import_map
+
+
+ENABLE_IMPORT_MAP = True  # appends a "where are the imported names defined" block to full reads of .py files
 
 # Must match the tool names actually defined in build_consultant_system_prompt().
 # Anything outside this set is a hallucinated tool (e.g. "load_file") and gets
@@ -148,6 +152,15 @@ def process_tool_requests(state, response_content, tool_requests, real_tool_call
                 tool_args["_root"] = state.session_cwd
 
             tool_result, tool_reinforcement, _ = execute_tool(tool_name, tool_args, is_split_mode=False)
+
+            if (ENABLE_IMPORT_MAP and tool_name == "read_file"
+                    and str(tool_args.get("max_lines")) == "-1"
+                    and str(tool_args.get("filepath", "")).endswith(".py")
+                    and not str(tool_result).startswith("Error")
+                    and "[LOAD_STATUS: FAIL" not in str(tool_result)[:60]):
+                import_block = local_import_map(tool_args["filepath"], state.session_cwd)
+                if import_block:
+                    tool_result = f"{tool_result}\n\n{import_block}"
 
             if ENABLE_CALL_DIGEST and (tool_name == "read_file" and state.active_mode == "think"
                     and str(tool_args.get("max_lines")) == "-1"
