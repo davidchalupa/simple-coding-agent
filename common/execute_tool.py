@@ -65,7 +65,8 @@ def execute_tool_without_rollback(tool_name, tool_args, is_split_mode):
         qry = tool_args.get("query", "")
         is_re = tool_args.get("is_regex", False)
         m_matches = tool_args.get("max_matches", 50)
-        tool_result = search_codebase(dir_path=d_path, query=qry, is_regex=is_re, max_matches=m_matches)
+        tool_result = search_codebase(dir_path=d_path, query=qry, is_regex=is_re,
+                                      max_matches=m_matches, root=tool_args.get("_root"))
 
     elif tool_name == "show_calls":
         tool_result = show_calls(dir_path=tool_args.get("dir_path", "."), name=tool_args.get("name", ""))

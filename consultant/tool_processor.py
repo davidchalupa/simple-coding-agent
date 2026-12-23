@@ -123,6 +123,9 @@ def process_tool_requests(state, response_content, tool_requests, real_tool_call
             feedback = input('Feedback: ') if approval == 'edit' else ''
 
         if approval == 'y':
+            if tool_name == "search_codebase":
+                tool_args["_root"] = state.session_cwd
+
             tool_result, tool_reinforcement, _ = execute_tool(tool_name, tool_args, is_split_mode=False)
 
             if ENABLE_CALL_DIGEST and (tool_name == "read_file" and state.active_mode == "think"

@@ -559,103 +559,193 @@ def list_tree(dir_path=".", max_depth=2):
         return f"Error generating tree: {e}"
 
 
-def search_codebase(dir_path=".", query="", is_regex=False, max_matches=50):
+_SEARCH_STOPWORDS = {
+    "the", "and", "for", "with", "from", "that", "this", "file", "files", "code", "implementation",
+    "implement", "implements", "function", "functions", "class", "classes", "where", "which", "find",
+    "load", "into", "context", "def", "how", "does", "what", "contains", "contain", "defined", "definition",
+}
+_MAX_SEARCH_FILE_BYTES = 1_000_000
+_SEARCH_PER_FILE_CAP = 5
+_DEF_LINE = re.compile(r"^\s*(?:async\s+def|def|class)\s+(\w+)")
+
+
+def _query_tokens(query):
+    """Words worth trying against file and definition names when an exact search finds nothing."""
+    tokens = []
+    for w in re.findall(r"[A-Za-z][A-Za-z0-9]{2,}", query):
+        w = w.lower()
+        if w in _SEARCH_STOPWORDS:
+            continue
+        if len(w) > 4 and w.endswith("s"):
+            w = w[:-1]
+        if w not in tokens:
+            tokens.append(w)
+    return tokens[:6]
+
+
+def search_codebase(dir_path=".", query="", is_regex=False, max_matches=50, root=None):
     """
-    Native Python grep equivalent. Searches for a string or regex pattern
-    across all text files in the directory.
+    Native Python grep equivalent. Searches file contents AND file names for a string or regex.
+    Paths in the output are relative to `root` (the session directory, the same base read_file
+    uses), not to dir_path. dir_path may also be a single file.
     """
-    # ToDo: this tool only searches in file contents, extend also to file names
     try:
-        max_matches = int(max_matches)
+        try:
+            max_matches = max(1, int(max_matches))
+        except (TypeError, ValueError):
+            max_matches = 50
+
         base_path = Path(dir_path).resolve()
+        root_path = Path(root).resolve() if root else Path.cwd().resolve()
 
-        if not base_path.exists() or not base_path.is_dir():
-            return f"Error: '{dir_path}' is not a valid directory."
-
+        if not base_path.exists():
+            return f"Error: '{dir_path}' does not exist. Use list_tree to check the path."
         if not query:
             return "Error: Search query cannot be empty."
 
-        was_plain_identifier = bool(re.fullmatch(r"\w+", query)) and not str(is_regex).lower() in ['true', '1', 't']
-
-        if not str(is_regex).lower() in ['true', '1', 't']:
-            query = re.escape(query)
-
+        is_dir = base_path.is_dir()
+        regex_requested = str(is_regex).lower() in ("true", "1", "t")
+        was_plain_identifier = bool(re.fullmatch(r"\w+", query)) and not regex_requested
+        raw_query = query
         try:
-            pattern = re.compile(query, re.IGNORECASE)
+            pattern = re.compile(query if regex_requested else re.escape(query), re.IGNORECASE)
         except re.error as e:
             return f"Error: Invalid regex pattern - {e}"
 
-        # When searching for a plain identifier, also independently check for its
-        # DEFINITION (def/class <name>) across the whole tree first, so a usage/import
-        # match elsewhere never crowds out or hides the actual definition site.
+        def rel(fp):
+            try:
+                return os.path.relpath(fp, root_path).replace("\\", "/")
+            except ValueError:
+                return str(fp).replace("\\", "/")
+
+        def iter_files():
+            if not is_dir:
+                yield base_path
+                return
+            for r, dirs, files in os.walk(base_path):
+                dirs[:] = sorted(d for d in dirs if d not in IGNORE_DIRS and not d.startswith('.'))
+                for fname in sorted(files):
+                    if any(fname.endswith(ext) for ext in IGNORE_EXTS) or fname.startswith('.'):
+                        continue
+                    yield Path(r) / fname
+
+        # A plain identifier also gets an independent check for its DEFINITION, so usages and
+        # imports elsewhere never crowd out or hide the definition site.
         def_pattern = None
         if was_plain_identifier:
-            def_pattern = re.compile(rf"^\s*(def|class)\s+{re.escape(query)}\b")
+            def_pattern = re.compile(rf"^\s*(?:async\s+def|def|class)\s+{re.escape(raw_query)}\b")
 
-        results = []
-        def_results = []
-        match_count = 0
-        truncated = False
+        def_results, name_hits = [], []
+        per_file, file_order = {}, []
+        scanned = 0
 
-        for root, dirs, files in os.walk(base_path):
-            dirs[:] = [d for d in dirs if d not in IGNORE_DIRS and not d.startswith('.')]
-
-            for file in files:
-                if any(file.endswith(ext) for ext in IGNORE_EXTS) or file.startswith('.'):
+        for fp in iter_files():
+            scanned += 1
+            rp = rel(fp)
+            if is_dir and pattern.search(rp):
+                name_hits.append(rp)
+            try:
+                if fp.stat().st_size > _MAX_SEARCH_FILE_BYTES:
                     continue
+                with open(fp, 'r', encoding='utf-8') as f:
+                    for line_no, line in enumerate(f, 1):
+                        if not pattern.search(line):
+                            continue
+                        text = line.strip()[:120]
+                        if def_pattern and def_pattern.match(line):
+                            def_results.append(f"{rp}:{line_no}: {text}")
+                        else:
+                            if rp not in per_file:
+                                per_file[rp] = []
+                                file_order.append(rp)
+                            per_file[rp].append((line_no, text))
+            except (UnicodeDecodeError, PermissionError, OSError):
+                continue
 
-                filepath = Path(root) / file
-                try:
-                    with open(filepath, 'r', encoding='utf-8') as f:
-                        for line_num, line in enumerate(f, 1):
-                            if pattern.search(line):
-                                rel_path = filepath.relative_to(base_path)
-                                clean_line = line.strip()[:120]
-
-                                if def_pattern and def_pattern.match(line):
-                                    def_results.append(f"{rel_path}:{line_num}: {clean_line}")
-                                elif not truncated:
-                                    results.append(f"{rel_path}:{line_num}: {clean_line}")
-                                    match_count += 1
-                                    if match_count >= max_matches:
-                                        truncated = True
-                except (UnicodeDecodeError, PermissionError):
-                    continue
-
-        # Definitions always come first and are never subject to max_matches truncation —
-        # they're the highest-value result and there are rarely more than one or two.
-        output_sections = []
+        sections = []
         if def_results:
-            output_sections.append("[Definition]:\n" + "\n".join(def_results))
+            sections.append("[Definition]:\n" + "\n".join(def_results))
+        if name_hits:
+            extra = f"\n... {len(name_hits) - 10} more files" if len(name_hits) > 10 else ""
+            sections.append("[File names matching]:\n" + "\n".join(name_hits[:10]) + extra)
 
-        if results:
-            output_sections.append("[Other matches]:\n" + "\n".join(results))
+        total_matches = sum(len(v) for v in per_file.values())
+        lines, shown, truncated = [], 0, False
+        for rp in file_order:
             if truncated:
-                output_sections.append(
-                    f"\n... [TRUNCATED] Reached maximum of {max_matches} non-definition matches. "
-                    f"Please narrow your search query."
-                )
+                break
+            matches = per_file[rp]
+            for line_no, text in matches[:_SEARCH_PER_FILE_CAP]:
+                if shown >= max_matches:
+                    truncated = True
+                    break
+                lines.append(f"{rp}:{line_no}: {text}")
+                shown += 1
+            if not truncated and len(matches) > _SEARCH_PER_FILE_CAP:
+                lines.append(f"{rp}: ... +{len(matches) - _SEARCH_PER_FILE_CAP} more matches in this file "
+                             f"(read it or narrow the query)")
+        if lines:
+            block = "[Other matches]:\n" + "\n".join(lines)
+            block += f"\n[Summary: {total_matches} matches in {len(file_order)} file(s)]"
+            if truncated:
+                block += (f"\n... [TRUNCATED] Reached maximum of {max_matches} matches. "
+                          f"Please narrow your search query.")
+            sections.append(block)
 
-        if not output_sections:
-            return f"No matches found for '{query}' in {dir_path}."
+        # Nothing matched literally: try the query's words against file names and definition names.
+        if not sections:
+            msg = f"No matches found for '{raw_query}' in {dir_path} ({scanned} files searched)."
+            tokens = _query_tokens(raw_query)
+            if not tokens:
+                return msg
 
-        result_text = "\n\n".join(output_sections)
+            file_scores, def_hits = {}, []
+            for fp in iter_files():
+                rp = rel(fp)
+                score = sum(1 for t in tokens if t in rp.lower())
+                if score and is_dir:
+                    file_scores[rp] = score
+                if fp.suffix != ".py":
+                    continue
+                try:
+                    if fp.stat().st_size > _MAX_SEARCH_FILE_BYTES:
+                        continue
+                    with open(fp, 'r', encoding='utf-8') as f:
+                        for line_no, line in enumerate(f, 1):
+                            m = _DEF_LINE.match(line)
+                            if not m:
+                                continue
+                            hit = [t for t in tokens if t in m.group(1).lower()]
+                            if hit:
+                                def_hits.append((len(hit), rp, line_no, line.strip()[:100]))
+                except (UnicodeDecodeError, PermissionError, OSError):
+                    continue
 
-        # If a plain identifier was searched but NO definition was found anywhere,
-        # and the only matches look like import/usage lines, say so explicitly —
-        # this is the exact ambiguity that has caused repeated misreadings.
-        if was_plain_identifier and not def_results and results:
+            top_files = sorted(file_scores.items(), key=lambda kv: (-kv[1], kv[0]))[:8]
+            def_hits.sort(key=lambda h: (-h[0], h[1], h[2]))
+            if not top_files and not def_hits:
+                return msg + f" Words tried against file and definition names: {', '.join(tokens)}; nothing matched either."
+            out = [msg + f" Closest by name (words tried: {', '.join(tokens)}):"]
+            if top_files:
+                out.append("[Files]:\n" + "\n".join(p for p, _ in top_files))
+            if def_hits:
+                out.append("[Definitions]:\n" + "\n".join(f"{rp}:{ln}: {txt}" for _, rp, ln, txt in def_hits[:8]))
+            return "\n\n".join(out)
+
+        result_text = "\n\n".join(sections)
+
+        # A plain identifier with no definition anywhere and only import lines as matches is
+        # usually your own (possibly broken) import, not the real source: say so explicitly.
+        if was_plain_identifier and not def_results and file_order:
             all_look_like_import = all(
-                re.search(r'^\s*(from|import)\s', line.split(": ", 1)[-1])
-                for line in results
+                re.search(r'^\s*(from|import)\s', text)
+                for rp in file_order for _, text in per_file[rp]
             )
             if all_look_like_import:
                 result_text += (
-                    f"\n\n[Note: no 'def {query}' or 'class {query}' was found anywhere in "
+                    f"\n\n[Note: no 'def {raw_query}' or 'class {raw_query}' was found anywhere in "
                     f"{dir_path}. The match(es) above are import/usage lines only, NOT the "
-                    f"definition — this likely means you found your own (possibly broken) "
-                    f"import line, not the real source file. Check other files, or verify the "
-                    f"symbol name is spelled correctly."
+                    f"definition. Check other files, or verify the symbol name is spelled correctly.]"
                 )
 
         return result_text
