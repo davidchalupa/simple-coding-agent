@@ -12,7 +12,10 @@ from consultant.change_verifier import verify_answer_changes
 MAX_ANSWERING_VIOLATIONS_PER_TURN = 3
 MAX_CONSECUTIVE_READING_TURNS = 3  # Default consecutive reading turns
 READ_TARGETS_CACHE_SIZE = 5        # Max unique targets before forcing answer
-MAX_NO_PROGRESS_ROUNDS = 3
+# This tends to mainly influence the behavior of the reasoner dealing with more complex tasks when exploring
+# during diagnostics - how many times it can read for diagnostics before the guardrail forces the answer.
+# MAX_NO_PROGRESS_ROUNDS = 3
+MAX_NO_PROGRESS_ROUNDS = 5
 MAX_PATH_RECOVERY_ATTEMPTS = 2
 READ_TOOLS = {"read_file", "read_symbol"}
 
@@ -448,6 +451,8 @@ def run_consultant_turn(
                     "\n🛑 [Consult Guardrail] No new information is being retrieved. Forcing answer.",
                     on_message,
                 )
+                # print(f"[DEBUG] Reason: hit_repeat_cap={hit_repeat_cap}; "
+                #       f"hit_reading_cap={hit_reading_cap}; hit_no_progress={hit_no_progress}.")
 
                 directive = (
                     f"[SYSTEM DIRECTIVE: Maximum reading rounds reached. Fulfill the user's explicit request now: "

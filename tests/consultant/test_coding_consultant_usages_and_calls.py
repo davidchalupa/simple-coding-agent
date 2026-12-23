@@ -6,12 +6,12 @@ import shutil
 PROJECT_ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), "../.."))
 
 
-def test_consultant_workflow_load_files_into_context():
+def test_consultant_self_find_usages_show_calls():
     input_queue = [
         "/mode think",
         "/send",
 
-        "Call `find_usages` for `main_loop` and `show_calls` for `run_consultant_turn` in `.` before answering.",
+        "Call `find_usages` for `main_loop` and `show_calls` for `run_consultant_turn` in `.`. Analyze relevant code found and summarize.",
         "/send",
 
         "/quit"
