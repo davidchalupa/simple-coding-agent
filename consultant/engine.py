@@ -413,11 +413,26 @@ def run_consultant_turn(
                 filepath = (req.get("args") or {}).get("filepath")
                 if name == "read_file" and filepath:
                     label = _format_target_label(req)
-                    if label not in failed_loads:
+                    if label not in failed_loads and filepath not in state.loaded_targets:
                         read_targets_added_this_turn.add(filepath)
 
-            if read_targets_added_this_turn and executed_new:
+            norm_loaded = {os.path.abspath(p) for p in state.loaded_targets}
+            norm_turn = {os.path.abspath(p) for p in read_targets_added_this_turn}
+            new_files = norm_turn - norm_loaded
+            if new_files and executed_new:
                 state.consecutive_reading_turns += 1
+            elif norm_turn and executed_new:
+                state.no_progress_rounds += 1
+                if not getattr(state, "cross_file_nudged", False):
+                    state.cross_file_nudged = True
+                    state.messages.append({
+                        "role": "user",
+                        "content": (
+                            "[Hint]: You already read this file. Before concluding, check "
+                            "related modules, definitions, or callers with list_tree, "
+                            "search_codebase, find_usages, or show_calls."
+                        ),
+                    })
 
             hit_repeat_cap = getattr(state, "force_answering_mode", False)
             hit_reading_cap = (

@@ -6,7 +6,10 @@ from common.tool_definitions import call_digest
 # Must match the tool names actually defined in build_consultant_system_prompt().
 # Anything outside this set is a hallucinated tool (e.g. "load_file") and gets
 # rejected the same way forbidden_tools are, rather than reaching execute_tool.
-KNOWN_TOOLS = frozenset({"list_tree", "search_codebase", "read_file", "read_symbol", "run_cmd"})
+KNOWN_TOOLS = frozenset({
+    "list_tree", "search_codebase", "read_file", "read_symbol",
+    "find_usages", "show_calls", "run_cmd",
+})
 MAX_REPEAT_CACHE_HITS = 2
 ENABLE_CALL_DIGEST = False  # experimental: appends call sites to full .py reads in think mode
 

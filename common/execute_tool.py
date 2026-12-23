@@ -9,6 +9,7 @@ from common.tool_definitions import (
     list_tree,
     search_codebase,
     read_symbol,
+    find_usages,
     show_calls,
 )
 
@@ -68,8 +69,19 @@ def execute_tool_without_rollback(tool_name, tool_args, is_split_mode):
         tool_result = search_codebase(dir_path=d_path, query=qry, is_regex=is_re,
                                       max_matches=m_matches, root=tool_args.get("_root"))
 
+    elif tool_name == "find_usages":
+        tool_result = find_usages(
+            dir_path=tool_args.get("dir_path", "."),
+            name=tool_args.get("name", ""),
+            max_per_group=tool_args.get("max_per_group", 25),
+        )
+
     elif tool_name == "show_calls":
-        tool_result = show_calls(dir_path=tool_args.get("dir_path", "."), name=tool_args.get("name", ""))
+        tool_result = show_calls(
+            dir_path=tool_args.get("dir_path", "."),
+            name=tool_args.get("name", ""),
+            max_calls=tool_args.get("max_calls", 30),
+        )
 
     elif tool_name == "write_file":
         file_was_modified = True

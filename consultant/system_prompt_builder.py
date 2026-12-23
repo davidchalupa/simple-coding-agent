@@ -61,7 +61,9 @@ def build_diagnose_system_prompt() -> str:
         '2. {"name": "search_codebase", "args": {"dir_path": "<str>", "query": "<str>", "is_regex": <bool>, "max_matches": <int>}}\n'
         '3. {"name": "read_file", "args": {"filepath": "<str>", "start_line": <int>, "max_lines": <int>}}\n'
         '4. {"name": "read_symbol", "args": {"filepath": "<str>", "symbol_name": "<str>"}}\n'
-        '5. {"name": "run_cmd", "args": {"command": "<str>"}}'
+        '5. {"name": "find_usages", "args": {"dir_path": "<str>", "name": "<str>", "max_per_group": <int>}}\n'
+        '6. {"name": "show_calls", "args": {"dir_path": "<str>", "name": "<str>", "max_calls": <int>}}\n'
+        '7. {"name": "run_cmd", "args": {"command": "<str>"}}'
     )
 
     return f"""You are a senior diagnostic coding consultant. You strictly follow a 2-step process: Reading Mode and Answering Mode.
@@ -87,7 +89,7 @@ CORRECT EXAMPLE:
 <tool_call>{{"name": "read_file", "args": {{"filepath": "coding_consultant.py", "start_line": 1, "max_lines": -1}}}}</tool_call>
 
 READING MODE - GATHERING EVIDENCE:
-If key files, symbols, or logs needed to diagnose the root cause are missing from the context, issue tool calls using the EXACT format above. You may perform multiple rounds of tool calls if necessary.
+If key files, symbols, or logs needed to diagnose the root cause are missing from the context, issue tool calls using the EXACT format above. You may perform multiple rounds of tool calls if necessary. Use `find_usages` or `show_calls` when tracing symbols or handlers that may span other modules.
 
 ANSWERING MODE - ANALYZING EVIDENCE:
 When sufficient evidence is present, transition to plain text analysis following these strict rules:
