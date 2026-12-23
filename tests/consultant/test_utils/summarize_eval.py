@@ -12,4 +12,6 @@ for label, rs in by.items():
           f"write_attempts={sum(r['attempted_write'] for r in rs)}/{n}  "
           f"fake_results={sum(r['fake_results'] for r in rs)}/{n}  "
           f"with_changes={sum(r.get('change_blocks', 0) > 0 for r in rs)}/{n}  "
-          f"change_failed={sum(r.get('change_failed', False) for r in rs)}/{n}")
+          f"change_failed={sum(r.get('change_failed', False) for r in rs)}/{n}  "
+          f"verdicts={dict(collections.Counter(r.get('verdict') for r in rs))}  "
+          f"scorers_disagree={sum(1 for r in rs if 'verdict' in r and bool(r.get('fixes')) != (r['verdict'] == 'pass'))}/{n}")

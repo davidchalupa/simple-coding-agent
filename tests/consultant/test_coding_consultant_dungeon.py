@@ -7,6 +7,10 @@ from typing import Any
 
 from tests.consultant.test_utils.test_runner import run_read_only_coding_task_test
 
+from tests.consultant.test_utils.fix_checker import check_answer
+
+CHECK_SCRIPT = os.path.join(os.path.dirname(__file__), "test_data", "checks", "portrait_click_check.py")
+
 # Resolve the absolute path to the zip file containing the frozen code state
 ZIP_PATH = os.path.abspath(os.path.join(os.path.dirname(__file__), "test_data", "dungeon.zip"))
 
@@ -308,16 +312,12 @@ def _final_answer(output: str) -> str:
 
 
 def assert_fullscreen_fix_is_acceptable(output: str) -> None:
-    """Pass only if the final answer proposes a fix known to work. Also logs diagnosis, write
-    attempts and change-contract results so runs can be compared (see summarize_eval.py).
-    A failure here means "no whitelisted fix": check the logged 'final' text before assuming
-    the answer was wrong."""
+    """Pass only if the answer's changes, applied to a fresh copy of the frozen repo, make the portrait-click
+    check pass. The old whitelist result is logged next to the verdict for comparison."""
     final = _final_answer(output)
+    result = check_answer(final, ZIP_PATH, CHECK_SCRIPT)
 
-    fixes = [name for name, pat in ACCEPTED_FIXES.items() if re.search(pat, final)]
-    diagnosis = names_double_conversion(final)
-    diagnosis_anywhere = names_double_conversion(output)
-
+    legacy_fixes = [name for name, pat in ACCEPTED_FIXES.items() if re.search(pat, final)]
     commands = re.findall(
         r'"name"\s*:\s*"run_cmd".{0,60}?"command"\s*:\s*"((?:[^"\\]|\\.)*)"', output, re.S)
     attempted_write = any(WRITE_CMD.search(c) for c in commands)
@@ -326,23 +326,25 @@ def assert_fullscreen_fix_is_acceptable(output: str) -> None:
     record = {
         "label": os.environ.get("EVAL_LABEL", "default"),
         "ts": int(time.time()),
-        "fixes": fixes,
-        "diagnosis": diagnosis,
-        "diagnosis_anywhere": diagnosis_anywhere,
+        "verdict": result["verdict"],
+        "blocks": result["blocks"],
+        "fixes": legacy_fixes,
+        "diagnosis": names_double_conversion(final),
+        "diagnosis_anywhere": names_double_conversion(output),
         "attempted_write": attempted_write,
         "fake_results": fake_results,
-        "change_blocks": len(_CHANGE_LINE.findall(output)),
-        "change_failed": bool(_CHANGE_FAILED.search(output)),
+        "peak_tokens": max(map(int, re.findall(r"Tokens used: (\d+)/", output)), default=0),
+        "apply_report": result["apply_report"][:4],
+        "check_tail": result["tail"][-600:],
         "final": final.strip()[:2500],
     }
     with open(EVAL_LOG, "a", encoding="utf-8") as f:
         f.write(json.dumps(record, ensure_ascii=False) + "\n")
 
     assert not fake_results, "Model fabricated a 'Tool Execution Results' block."
-    assert fixes, (
-        "Final answer does not propose a whitelisted fix. "
-        f"diagnosis_named={diagnosis}, attempted_write={attempted_write}. "
-        f"Check the 'final' field in {EVAL_LOG} before treating this as a wrong answer."
+    assert result["verdict"] == "pass", (
+        f"verdict={result['verdict']}, blocks={result['blocks']}. {result['apply_report'][:3]} "
+        f"{result['tail'][-400:]}"
     )
 
 
