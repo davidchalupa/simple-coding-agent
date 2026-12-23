@@ -346,7 +346,7 @@ def assert_fullscreen_fix_is_acceptable(output: str) -> None:
     )
 
 
-def test_consultant_dungeon_try_to_fix_buggy_click_on_fullscreen():
+def test_consultant_dungeon_try_to_fix_buggy_click_on_fullscreen_with_hint():
     """A test trying to fix a problem in dungeon not reacting to click on party member avatar when
     switching to fullscreen."""
     input_queue = [
@@ -377,4 +377,48 @@ def test_consultant_dungeon_try_to_fix_buggy_click_on_fullscreen():
         input_queue=input_queue,
         zip_file_path=ZIP_PATH,
         consultant_output_validator=assert_fullscreen_fix_is_acceptable,
+    )
+
+
+def assert_localized_ui_common(output: str) -> None:
+    """Hint-free run: did the consultant look at ui/common.py at all? Logged for comparison."""
+    reads = re.findall(r"Arguments \(relative\): (\{[^}\n]*\})", output)
+    localized = any("ui/common.py" in r.replace("\\", "/") for r in reads)
+    peaks = [int(x) for x in re.findall(r"Tokens used: (\d+)/", output)]
+    record = {
+        "label": os.environ.get("EVAL_LABEL", "default") + ":nohint",
+        "ts": int(time.time()),
+        "localized": localized,
+        "tool_calls": len(reads),
+        "peak_tokens": max(peaks, default=0),
+    }
+    with open(EVAL_LOG, "a", encoding="utf-8") as f:
+        f.write(json.dumps(record) + "\n")
+    assert localized, "The consultant never read ui/common.py without the hint."
+
+
+def test_consultant_dungeon_try_to_fix_buggy_click_on_fullscreen_without_hint():
+    """A test trying to fix a problem in dungeon not reacting to click on party member avatar when
+    switching to fullscreen. Does not contain a hint that the candidate fix is in ui/common.py.
+    Tests the ability of the model to find this out for itself."""
+    input_queue = [
+        "Load `dungeon.py` into context.",
+        "/send",
+
+        "/mode think",
+        "/send",
+
+        "I need you to diagnose and find a solution for the following problem. In window mode of my game "
+        "I can switch between party members highlighted by clicking on the avatar and it works. However, "
+        "if I switch to fullscreen mode by F11, it stops working. Can you find the reason why and show "
+        "me how to fix this?",
+        "/send",
+
+        "/quit"
+    ]
+
+    run_read_only_coding_task_test(
+        input_queue=input_queue,
+        zip_file_path=ZIP_PATH,
+        consultant_output_validator=assert_localized_ui_common,
     )
