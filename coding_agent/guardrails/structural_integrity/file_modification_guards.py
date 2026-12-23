@@ -223,9 +223,17 @@ def check_and_handle_loop_guardrail(tool_name, tool_args, state, agent_flags):
         agent_flags.record_hit("loop_guardrail", state.track_guardrail_hits)
         print(f"🔁 [Loop Guardrail] Blocked repeated '{tool_name}' call (seen {repeat_count}x in recent history).")
 
-        state.messages.append({
-            "role": "user",
-            "content": (
+        edit_tools = {"write_file", "append_file", "patch_file", "replace_lines"}
+        if tool_name in edit_tools and getattr(agent_flags, "awaiting_fix", False):
+            message = (
+                f"System Alert: this '{tool_name}' call was NOT executed again. It is identical to an earlier "
+                "call that FAILED and was reverted, so the file is unchanged and the task is NOT complete. "
+                "Sending the same payload again cannot work. Read the error message above, change the content "
+                "so the reported problem no longer occurs (for a quoting or escape error, rewrite the affected "
+                "line using different quoting), and send the corrected call. Do not say the change was applied."
+            )
+        else:
+            message = (
                 f"System Alert: This exact '{tool_name}' call has already been made "
                 f"{repeat_count} times recently and was blocked by the loop guardrail "
                 "to prevent redundant execution. This block does NOT mean the previous "
@@ -236,7 +244,7 @@ def check_and_handle_loop_guardrail(tool_name, tool_args, state, agent_flags):
                 "different command or edit if you have a specific, concrete reason "
                 "the prior output is incomplete or wrong."
             )
-        })
+        state.messages.append({"role": "user", "content": message})
         return True, False
 
     return False, False
