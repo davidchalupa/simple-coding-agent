@@ -85,8 +85,19 @@ def process_tool_requests(state, response_content, tool_requests, real_tool_call
                     stop = start + n if n > 0 else 10 ** 9
                     picked = [l for l in state.consult_read_cache[full_key].splitlines()
                               if l[:5].strip().isdigit() and start <= int(l[:5]) < stop]
+                    slice_hits = state.repeat_cache_hits.get(full_key, 0) + 1
+                    state.repeat_cache_hits[full_key] = slice_hits
+                    nudge = ""
+                    if not getattr(state, "cross_file_nudged", False):
+                        state.cross_file_nudged = True
+                        nudge = (
+                            "\n[Hint]: This file is already in context. Check other modules, "
+                            "definitions, or callers with list_tree, search_codebase, "
+                            "find_usages, or show_calls."
+                        )
                     combined_results += (f"Result for read_file (served from the copy already in context):\n"
-                                         f"--- File: {filepath} | from line {start} ---\n" + "\n".join(picked) + "\n\n")
+                                         f"--- File: {filepath} | from line {start} ---\n" + "\n".join(
+                        picked) + nudge + "\n\n")
                     continue
 
             if cache_key in state.consult_read_cache and not file_modified:
@@ -106,8 +117,15 @@ def process_tool_requests(state, response_content, tool_requests, real_tool_call
                     combined_results += (f"Result for {tool_name}:\n[Note: Content already loaded in context history]\n"
                                          f"{state.consult_read_cache[cache_key]}\n\n")
                 else:
+                    nudge = (
+                        " Check other modules, definitions, or callers with list_tree, "
+                        "search_codebase, find_usages, or show_calls."
+                        if not getattr(state, "cross_file_nudged", False) else ""
+                    )
+                    state.cross_file_nudged = True
                     combined_results += (f"Note: {tool_name} for {filepath} was already loaded earlier in this "
-                                         f"conversation and has not changed. Use the copy above; do not read it again.\n\n")
+                                         f"conversation and has not changed. Use the copy above; do not read it again."
+                                         f"{nudge}\n\n")
                 continue
 
         if real_tool_calls_this_turn >= state.max_tool_calls_per_turn:

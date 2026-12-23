@@ -89,7 +89,7 @@ CORRECT EXAMPLE:
 <tool_call>{{"name": "read_file", "args": {{"filepath": "coding_consultant.py", "start_line": 1, "max_lines": -1}}}}</tool_call>
 
 READING MODE - GATHERING EVIDENCE:
-If key files, symbols, or logs needed to diagnose the root cause are missing from the context, issue tool calls using the EXACT format above. You may perform multiple rounds of tool calls if necessary. Use `find_usages` or `show_calls` when tracing symbols or handlers that may span other modules.
+If key files, symbols, or logs needed to diagnose the root cause are missing from the context, issue tool calls using the EXACT format above. You may perform multiple rounds of tool calls if necessary. Before finalizing a diagnosis, inspect definitions of imported handlers or helpers involved in the symptom using `read_file`, `read_symbol`, `find_usages`, or `show_calls`.
 
 ANSWERING MODE - ANALYZING EVIDENCE:
 When sufficient evidence is present, transition to plain text analysis following these strict rules:
