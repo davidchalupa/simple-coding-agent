@@ -52,6 +52,7 @@ class ConsultantState:
         self.max_consecutive_reading_turns = 3
         self.no_progress_rounds = 0
         self.empty_answer_retried = False
+        self.repair_retried = False
 
         # stats / telemetry
         self.last_turn_timestamp = None  # Track when last response started

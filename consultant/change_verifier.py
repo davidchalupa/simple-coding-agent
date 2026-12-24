@@ -254,3 +254,22 @@ def verify_answer_changes(answer_text, cwd):
             lines.append(line)
     return "🔎 [Consult] Change check (read-only, nothing was written to your files):\n" + \
         "\n".join("  " + l for l in lines)
+
+
+def change_problems(answer_text, cwd):
+    """Returns one string per problem found by verify_answer_changes (❌ / ⚠ lines with their closest-match hint
+    lines). Empty list when there are no change blocks or every block verified."""
+    report = verify_answer_changes(answer_text, cwd)
+    if not report:
+        return []
+    problems, current = [], None
+    for line in report.split("\n")[1:]:
+        if line.startswith("      "):  # hint line that belongs to the previous problem
+            if current is not None:
+                current.append(line.strip())
+        elif line.startswith("  "):
+            body = line.strip()
+            current = [body] if body.startswith(("❌", "⚠")) else None
+            if current is not None:
+                problems.append(current)
+    return ["\n".join(p) for p in problems]

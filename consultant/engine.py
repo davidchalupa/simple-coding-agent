@@ -7,13 +7,13 @@ from common.output_handler import stream_agent_response
 from consultant.tool_parser import extract_tool_requests
 from consultant.tool_processor import process_tool_requests
 from consultant.guardrail_tools import sanitize_response
-from consultant.change_verifier import verify_answer_changes
 from consultant.question_retrieval import retrieve_for_question, ENABLE_QUESTION_RETRIEVAL
 from consultant.progress_governor import ProgressGovernor
 from common.context_hygiene_utils import get_tokens_used
-
+from consultant.change_verifier import verify_answer_changes, change_problems
 
 LEGACY_ROUND_CAPS = False  # True = old MAX_NO_PROGRESS_ROUNDS / MAX_CONSECUTIVE_READING_TURNS caps
+ENABLE_CHANGE_REPAIR = True  # one corrective round when proposed Before/After blocks do not match the files
 
 MAX_ANSWERING_VIOLATIONS_PER_TURN = 3
 MAX_CONSECUTIVE_READING_TURNS = 3  # Default consecutive reading turns
@@ -170,6 +170,17 @@ def _report_changes(answer_text, state, on_message):
             print("\n" + report)
 
 
+def _repair_message(problems):
+    listing = "\n\n".join(problems)
+    return (
+        "[SYSTEM: the harness compared your proposed changes with the files on disk (nothing was modified) "
+        "and found problems:\n\n" + listing + "\n\n"
+        "Send ONLY the corrected changes, in the same Change / Before / After format. Copy each Before block "
+        "exactly as it appears in the file text already in this conversation, as whole lines, without line "
+        "numbers. Do not call tools and do not repeat your explanation.]"
+    )
+
+
 def _emit_message(text, on_message):
     if on_message:
         on_message(text)
@@ -219,6 +230,7 @@ def run_consultant_turn(
     state.consecutive_reading_turns = 0
     state.no_progress_rounds = 0
     state.empty_answer_retried = False
+    state.repair_retried = False
     state.failed_targets = set()
     state.path_recovery_attempts = 0
     pure_load_accumulated_ok = []
@@ -247,6 +259,9 @@ def run_consultant_turn(
                 stream_kwargs["on_status"] = on_status
         else:
             stream_kwargs["agent_label"] = "\n🧠 [Agent]: " if is_reasoner else "\n💻 [Agent]: "
+
+        if state.repair_retried and not is_reasoner:
+            stream_kwargs["temperature"] = 0.5  # the coder runs near-greedy and would resend the same text
 
         if is_reasoner:
             stream_kwargs["repeat_penalty"] = 1.15
@@ -363,6 +378,21 @@ def run_consultant_turn(
                 continue
 
             _report_changes(response_content, state, on_message)
+
+            if ENABLE_CHANGE_REPAIR and not state.repair_retried:
+                try:
+                    problems = change_problems(response_content, state.session_cwd)
+                except Exception:
+                    problems = []
+                if problems:
+                    state.repair_retried = True
+                    state.expect_plain_text = True
+                    _emit_message(
+                        "\n🔧 [Consult] Some proposed changes do not match your files; asking the model to "
+                        "correct them once.", on_message)
+                    state.messages.append({"role": "user", "content": _repair_message(problems)})
+                    continue
+
             _emit_message("\n💬 [Consult] Agent finished. Awaiting your next question.", on_message)
             break
 
