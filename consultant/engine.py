@@ -9,7 +9,11 @@ from consultant.tool_processor import process_tool_requests
 from consultant.guardrail_tools import sanitize_response
 from consultant.change_verifier import verify_answer_changes
 from consultant.question_retrieval import retrieve_for_question, ENABLE_QUESTION_RETRIEVAL
+from consultant.progress_governor import ProgressGovernor
+from common.context_hygiene_utils import get_tokens_used
 
+
+LEGACY_ROUND_CAPS = False  # True = old MAX_NO_PROGRESS_ROUNDS / MAX_CONSECUTIVE_READING_TURNS caps
 
 MAX_ANSWERING_VIOLATIONS_PER_TURN = 3
 MAX_CONSECUTIVE_READING_TURNS = 3  # Default consecutive reading turns
@@ -219,6 +223,8 @@ def run_consultant_turn(
     state.path_recovery_attempts = 0
     pure_load_accumulated_ok = []
 
+    governor = ProgressGovernor(state.session_cwd)
+
     if not hasattr(state, "loaded_targets"):
         state.loaded_targets = set()
 
@@ -376,6 +382,8 @@ def run_consultant_turn(
         else:
             state.no_progress_rounds += 1
 
+        governor.observe(tool_requests, executed_new, succeeded_loads, failed_loads)
+
         recovery_hint, can_retry_path = _build_path_recovery_hint(state, tool_requests, failed_loads)
 
         if combined_results.strip():
@@ -450,26 +458,39 @@ def run_consultant_turn(
                         ),
                     })
 
-            hit_repeat_cap = getattr(state, "force_answering_mode", False)
-            hit_reading_cap = (
-                bool(read_targets_added_this_turn)
-                and executed_new
-                and state.consecutive_reading_turns >= MAX_CONSECUTIVE_READING_TURNS
-            )
-            hit_no_progress = state.no_progress_rounds >= MAX_NO_PROGRESS_ROUNDS
+            hit_repeat_cap = getattr(state, "force_answering_mode",
+                                     False)  # set by tool_processor: same full read repeated
+            governor_note = None
+            force_reason = None
+            if LEGACY_ROUND_CAPS:
+                hit_reading_cap = (
+                        bool(read_targets_added_this_turn)
+                        and executed_new
+                        and state.consecutive_reading_turns >= MAX_CONSECUTIVE_READING_TURNS
+                )
+                hit_no_progress = state.no_progress_rounds >= MAX_NO_PROGRESS_ROUNDS
+                if hit_repeat_cap or hit_reading_cap or hit_no_progress:
+                    force_reason = "no new information is being retrieved"
+            else:
+                # this round's results are not in the history yet: add a rough size estimate (~3 chars per token)
+                tokens_used = get_tokens_used(state.messages, llm) + len(combined_results) // 3
+                gov_force, gov_reason, governor_note = governor.decide(tokens_used, context_window)
+                if hit_repeat_cap:
+                    force_reason = "the same content keeps being re-read"
+                elif gov_force:
+                    force_reason = gov_reason
 
-            if hit_repeat_cap or hit_reading_cap or hit_no_progress:
+            if force_reason:
                 state.force_answering_mode = False
                 _emit_message(
-                    "\n🛑 [Consult Guardrail] No new information is being retrieved. Forcing answer.",
+                    f"\n🛑 [Consult Guardrail] Stopping exploration: {force_reason}. Forcing answer.",
                     on_message,
                 )
-                # print(f"[DEBUG] Reason: hit_repeat_cap={hit_repeat_cap}; "
-                #       f"hit_reading_cap={hit_reading_cap}; hit_no_progress={hit_no_progress}.")
 
                 directive = (
-                    f"[SYSTEM DIRECTIVE: Maximum reading rounds reached. Fulfill the user's explicit request now: "
-                    f'"{user_input}". Provide the complete solution or answer directly. DO NOT output any tool calls.]'
+                    f"[SYSTEM DIRECTIVE: Stop gathering information ({force_reason}). Fulfill the user's "
+                    f'explicit request now: "{user_input}". Provide the complete solution or answer directly. '
+                    f"DO NOT output any tool calls.]"
                 )
                 state.messages.append({
                     "role": "user",
@@ -490,6 +511,8 @@ def run_consultant_turn(
                     f"\n\n[Load Feedback]: Failed targets: {', '.join(failed_loads)}. "
                     f"Confirm exact paths with list_tree or search_codebase, or check symbols with list_symbols before retrying."
                 )
+            if governor_note:
+                results_payload += "\n\n" + governor_note
             state.messages.append({"role": "user", "content": results_payload})
         else:
             state.messages.append({
