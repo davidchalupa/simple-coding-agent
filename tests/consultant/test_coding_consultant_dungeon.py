@@ -382,20 +382,45 @@ def test_consultant_dungeon_try_to_fix_buggy_click_on_fullscreen_with_hint():
     )
 
 
-def assert_localized_ui_common(output: str) -> None:
-    """Hint-free run: did the consultant look at ui/common.py at all? Logged for comparison."""
+def assert_localized_ui_common_and_fix(output: str) -> None:
+    """Hint-free run: verify the fix passes first, then check that ui/common.py was read."""
+    final = _final_answer(output)
+    result = check_answer(final, ZIP_PATH, CHECK_SCRIPT)
+
     reads = re.findall(r"Arguments \(relative\): (\{[^}\n]*\})", output)
     localized = any("ui/common.py" in r.replace("\\", "/") for r in reads)
+    legacy_fixes = [name for name, pat in ACCEPTED_FIXES.items() if re.search(pat, final)]
+    commands = re.findall(
+        r'"name"\s*:\s*"run_cmd".{0,60}?"command"\s*:\s*"((?:[^"\\]|\\.)*)"', output, re.S)
+    attempted_write = any(WRITE_CMD.search(c) for c in commands)
+    fake_results = "Model emitted a fake" in output
     peaks = [int(x) for x in re.findall(r"Tokens used: (\d+)/", output)]
+
     record = {
         "label": os.environ.get("EVAL_LABEL", "default") + ":nohint",
         "ts": int(time.time()),
+        "verdict": result["verdict"],
+        "blocks": result["blocks"],
         "localized": localized,
         "tool_calls": len(reads),
+        "fixes": legacy_fixes,
+        "diagnosis": names_double_conversion(final),
+        "diagnosis_anywhere": names_double_conversion(output),
+        "attempted_write": attempted_write,
+        "fake_results": fake_results,
         "peak_tokens": max(peaks, default=0),
+        "apply_report": result["apply_report"][:4],
+        "check_tail": result["tail"][-600:],
+        "final": final.strip()[:2500],
     }
     with open(EVAL_LOG, "a", encoding="utf-8") as f:
-        f.write(json.dumps(record) + "\n")
+        f.write(json.dumps(record, ensure_ascii=False) + "\n")
+
+    assert not fake_results, "Model fabricated a 'Tool Execution Results' block."
+    assert result["verdict"] == "pass", (
+        f"verdict={result['verdict']}, blocks={result['blocks']}. {result['apply_report'][:3]} "
+        f"{result['tail'][-400:]}"
+    )
     assert localized, "The consultant never read ui/common.py without the hint."
 
 
@@ -422,5 +447,5 @@ def test_consultant_dungeon_try_to_fix_buggy_click_on_fullscreen_without_hint():
     run_read_only_coding_task_test(
         input_queue=input_queue,
         zip_file_path=ZIP_PATH,
-        consultant_output_validator=assert_localized_ui_common,
+        consultant_output_validator=assert_localized_ui_common_and_fix,
     )

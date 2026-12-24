@@ -189,5 +189,8 @@ def check_answer(answer_text, zip_path, check_script, timeout=90, requirements=D
         code, tail = _run_check(repo, check_script, timeout, python)
         # the check was red on the original, so anything but green now (including a change that
         # breaks the import or hangs) is a fail
-        result.update(after_code=code, tail=tail, verdict="pass" if code == 0 else "fail")
+        verdict = "pass" if code == 0 else "fail"
+        result.update(after_code=code, tail=tail, verdict=verdict)
+        status = "PASSED" if code == 0 else "FAILED"
+        print(f"[fix_checker] {status} ({verdict}, exit={code})", flush=True)
     return result
