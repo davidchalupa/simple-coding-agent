@@ -121,55 +121,122 @@ def baseline_result(zip_path, check_script, timeout=90, requirements=DEFAULT_REQ
     return _baseline_cache[key]
 
 
+def _dedupe_change_blocks(raw_blocks):
+    """Keep the last block when a change number repeats (self-correction),
+    while also deduplicating identical (path, before, after) blocks."""
+    # If blocks carry a change number (e.g. "num" or "index"), keep the last one per number.
+    num_keys = ("num", "number", "change_num", "index")
+    has_nums = any(any(k in b and b[k] is not None for k in num_keys) for b in raw_blocks)
+
+    if has_nums:
+        last_pos = {}
+        for i, b in enumerate(raw_blocks):
+            num = next((b[k] for k in num_keys if k in b and b[k] is not None), None)
+            key = ("num", num) if num is not None else ("raw", i)
+            last_pos[key] = i
+        kept_indices = sorted(last_pos.values())
+        ordered = [raw_blocks[i] for i in kept_indices]
+    else:
+        ordered = list(raw_blocks)
+
+    seen, blocks = set(), []
+    for b in ordered:
+        key = (b.get("path"), b.get("before"), b.get("after"))
+        if key not in seen:
+            seen.add(key)
+            blocks.append(b)
+    return blocks
+
+
+def _format_apply_line(line: str, idx: int) -> str:
+    stripped = line.strip()
+    if stripped.startswith(("Change ", "✅", "❌", "⚠")):
+        if stripped.startswith("Change "):
+            return f"  ✅ {stripped}"
+        return f"  {stripped}"
+    return f"  • Change {idx}: {stripped}"
+
+
 def check_answer(answer_text, zip_path, check_script, timeout=90, requirements=DEFAULT_REQUIREMENTS):
     """Verdicts: pass | fail | no_blocks | apply_failed | syntax_error | check_invalid | env_error
     (check_invalid = the check is not red on the original code, so it cannot judge anything;
     env_error = the check environment could not be built, see 'tail')."""
     result = {"verdict": None, "blocks": 0, "apply_report": [], "baseline_code": None,
               "after_code": None, "tail": ""}
+
+    print("🧪 Applying the proposed change(s) in a sandbox.", flush=True)
+
+    def _emit_verdict(verdict, code=None, detail=""):
+        icon = "✅" if verdict == "pass" else "❌"
+        suffix = f" (exit={code})" if code is not None else ""
+        extra = f" — {detail}" if detail else ""
+        print(f"{icon} [fix_checker] Overall result: {verdict.upper()}{suffix}{extra}", flush=True)
+
     try:
         python = ensure_check_env(requirements)
         base_code, base_tail = baseline_result(zip_path, check_script, timeout, requirements)
     except CheckEnvError as e:
         result.update(verdict="env_error", tail=str(e))
+        _emit_verdict("env_error", detail="could not prepare check environment")
         return result
     result["baseline_code"] = base_code
     if base_code != 1:
         result.update(verdict="check_invalid", tail=base_tail)
+        _emit_verdict("check_invalid", code=base_code, detail="baseline check was not red")
         return result
 
-    seen, blocks = set(), []
-    for b in parse_change_blocks(answer_text or ""):
-        key = (b["path"], b["before"], b["after"])
-        if key not in seen:
-            seen.add(key)
-            blocks.append(b)
+    raw_blocks = list(parse_change_blocks(answer_text or ""))
+    blocks = _dedupe_change_blocks(raw_blocks)
     result["blocks"] = len(blocks)
     if not blocks:
         result["verdict"] = "no_blocks"
+        print("🔎 [Consult] Change check (read-only, nothing was written to your files):", flush=True)
+        print("  ❌ No Before/After change blocks found in answer.", flush=True)
+        _emit_verdict("no_blocks")
         return result
 
     with tempfile.TemporaryDirectory(prefix="fixcheck_") as d:
         repo = _prepare_repo(zip_path, d)
         cache, per_file, failed = {}, {}, False
-        for b in blocks:
+        apply_lines = []
+
+        for i, b in enumerate(blocks, start=1):
             ok, line, edit = _check_block(b, repo, cache)
             result["apply_report"].append(line)
+            formatted = _format_apply_line(line, i)
+            if not ok and not formatted.lstrip().startswith(("❌", "⚠")):
+                formatted = f"  ❌ {line.strip()}"
+            apply_lines.append(formatted)
             if ok:
                 per_file.setdefault(edit[0], []).append(edit[1:])
             else:
                 failed = True
-        if failed:  # all-or-nothing: a user would apply every block, so one that does not match counts
+
+        overlap_lines = []
+        new_texts = {}
+        if not failed:
+            for path_abs, edits in per_file.items():
+                edits.sort(key=lambda e: e[0])
+                if any(edits[k][0] + edits[k][1] > edits[k + 1][0] for k in range(len(edits) - 1)):
+                    rel = os.path.relpath(path_abs, repo)
+                    msg = f"overlapping changes in {rel}"
+                    result["apply_report"].append(msg)
+                    overlap_lines.append(f"  ⚠️ {rel} · the changes overlap each other, check them together")
+                    failed = True
+
+        # Print all per-change application results before any overall verdict.
+        print("🔎 [Consult] Change check (read-only, nothing was written to your files):", flush=True)
+        for line in apply_lines:
+            print(line, flush=True)
+        for line in overlap_lines:
+            print(line, flush=True)
+
+        if failed:
             result["verdict"] = "apply_failed"
+            _emit_verdict("apply_failed", detail="one or more changes did not apply cleanly")
             return result
 
-        new_texts = {}
         for path_abs, edits in per_file.items():
-            edits.sort(key=lambda e: e[0])
-            if any(edits[k][0] + edits[k][1] > edits[k + 1][0] for k in range(len(edits) - 1)):
-                result["apply_report"].append(f"overlapping changes in {os.path.relpath(path_abs, repo)}")
-                result["verdict"] = "apply_failed"
-                return result
             new = cache[path_abs]
             for idx, length, after in reversed(edits):
                 new = new[:idx] + after + new[idx + length:]
@@ -177,11 +244,15 @@ def check_answer(answer_text, zip_path, check_script, timeout=90, requirements=D
                 try:
                     ast.parse(new)
                 except SyntaxError as e:
-                    result["apply_report"].append(
-                        f"SyntaxError in {os.path.relpath(path_abs, repo)} line {e.lineno}: {e.msg}")
+                    rel = os.path.relpath(path_abs, repo)
+                    msg = f"SyntaxError in {rel} line {e.lineno}: {e.msg}"
+                    result["apply_report"].append(msg)
                     result["verdict"] = "syntax_error"
+                    print(f"  ❌ {msg}", flush=True)
+                    _emit_verdict("syntax_error", detail=msg)
                     return result
             new_texts[path_abs] = new
+
         for path_abs, new in new_texts.items():
             with open(path_abs, "w", encoding="utf-8", newline="\n") as f:
                 f.write(new)
@@ -191,6 +262,5 @@ def check_answer(answer_text, zip_path, check_script, timeout=90, requirements=D
         # breaks the import or hangs) is a fail
         verdict = "pass" if code == 0 else "fail"
         result.update(after_code=code, tail=tail, verdict=verdict)
-        status = "PASSED" if code == 0 else "FAILED"
-        print(f"[fix_checker] {status} ({verdict}, exit={code})", flush=True)
+        _emit_verdict(verdict, code=code, detail=os.path.basename(check_script))
     return result
