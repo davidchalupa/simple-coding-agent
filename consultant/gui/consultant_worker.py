@@ -9,6 +9,7 @@ from common.context_hygiene_utils import get_token_footer
 
 class ConsultantWorker(QThread):
     chunk_received = pyqtSignal(str)
+    raw_response_received = pyqtSignal(str)
     status_received = pyqtSignal(str)
     turn_finished = pyqtSignal(str)
     error_occurred = pyqtSignal(str)
@@ -52,11 +53,31 @@ class ConsultantWorker(QThread):
         return self._approval_result
 
     def run(self):
+        # Collect everything received from run_consultant_turn.
+        raw_chunks = []
+
+        def forward_chunk(text):
+            text = str(text)
+
+            # Preserve the original chunk.
+            raw_chunks.append(text)
+
+            # Keep existing GUI streaming behavior.
+            self.chunk_received.emit(text)
+
+        def publish_raw_response():
+            self.raw_response_received.emit("".join(raw_chunks))
+
         try:
             state = self.state
             switcher = self.switcher
 
-            active_model_key = state.reasoning_model_key if state.active_mode == "think" else state.primary_model_key
+            active_model_key = (
+                state.reasoning_model_key
+                if state.active_mode == "think"
+                else state.primary_model_key
+            )
+
             llm, context_window = switcher.load(active_model_key)
             is_reasoner = (state.active_mode == "think")
 
@@ -66,12 +87,19 @@ class ConsultantWorker(QThread):
                 llm=llm,
                 context_window=context_window,
                 is_reasoner=is_reasoner,
-                on_chunk=self.chunk_received.emit,
+
+                # CHANGED: capture chunks before forwarding them.
+                on_chunk=forward_chunk,
+
                 on_status=self.status_received.emit,
                 on_message=lambda msg: self.status_received.emit(msg.strip()),
                 approval_callback=self._gui_approval_callback,
-                stop_event=self.stop_event  # <--- Pass stop_event here
+                stop_event=self.stop_event
             )
+
+            # NEW: deliver the complete worker-level response.
+            # This happens before turn_finished.
+            publish_raw_response()
 
             footer_text = get_token_footer(state.messages, llm, context_window)
             self.token_footer_received.emit(footer_text)
@@ -79,16 +107,22 @@ class ConsultantWorker(QThread):
             self.turn_finished.emit("Done")
 
         except KeyboardInterrupt:
-            # === Handle user interruption cleanly like CLI Ctrl+C ===
+            publish_raw_response()
             self.turn_finished.emit("Stopped")
+
         except Exception as e:
+            # Preserve partial output even if an exception occurs.
+            publish_raw_response()
+
             import traceback
             traceback.print_exc()
+
             self.error_occurred.emit(str(e))
 
 
 class PrepareWorker(QThread):
     chunk_received = pyqtSignal(str)
+    raw_response_received = pyqtSignal(str)
     status_received = pyqtSignal(str)
     system_message_received = pyqtSignal(str)
     step_finished = pyqtSignal(str)
@@ -161,17 +195,33 @@ class PrepareWorker(QThread):
                     self.system_message_received.emit(f"[Prepare] Auto-approving tool call: {tool_name}")
                     return ('y', '')
 
-                run_consultant_turn(
-                    state=self.state,
-                    user_input=step_input,
-                    llm=llm,
-                    context_window=context_window,
-                    is_reasoner=is_reasoner,
-                    on_chunk=self.chunk_received.emit,
-                    on_status=self.status_received.emit,
-                    on_message=lambda msg: self.status_received.emit(msg.strip()),
-                    approval_callback=macro_approval_callback
-                )
+                # Collect response separately for each workflow step.
+                raw_chunks = []
+
+                def forward_chunk(text):
+                    text = str(text)
+
+                    raw_chunks.append(text)
+
+                    # Preserve existing streaming behavior.
+                    self.chunk_received.emit(text)
+
+                try:
+                    run_consultant_turn(
+                        state=self.state,
+                        user_input=step_input,
+                        llm=llm,
+                        context_window=context_window,
+                        is_reasoner=is_reasoner,
+                        on_chunk=forward_chunk,
+                        on_status=self.status_received.emit,
+                        on_message=lambda msg: self.status_received.emit(msg.strip()),
+                        approval_callback=macro_approval_callback
+                    )
+
+                finally:
+                    # Publish this step's response before step_finished.
+                    self.raw_response_received.emit("".join(raw_chunks))
 
                 self.step_finished.emit("Step Done")
 

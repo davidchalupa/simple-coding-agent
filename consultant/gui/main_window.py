@@ -458,6 +458,7 @@ class ConsultantMainWindow(QMainWindow):
             self.state, macro_file_path, self.coder_prompt, self.reasoner_prompt, self.switcher
         )
         self.worker.chunk_received.connect(self.on_chunk)
+        self.worker.raw_response_received.connect(self.on_raw_response_received)
         self.worker.status_received.connect(self.on_status)
         self.worker.system_message_received.connect(self.on_system_message)
         self.worker.step_finished.connect(self.on_turn_finished)
@@ -587,12 +588,71 @@ class ConsultantMainWindow(QMainWindow):
                     overflow-x: auto;
                 }
                 code { font-family: Consolas, monospace; }
+                
+                /* ==========================================
+                   Raw Response Inspector
+                   ========================================== */
+                
+                .raw-response-details {
+                    margin-top: 14px;
+                    padding-top: 8px;
+                    border-top: 1px solid #3a3a3a;
+                    color: #888;
+                    font-size: 12px;
+                }
+                
+                .raw-response-details summary {
+                    cursor: pointer;
+                    color: #858585;
+                    font-weight: bold;
+                    padding: 5px 0;
+                    user-select: none;
+                    transition: color 0.2s;
+                }
+                
+                .raw-response-details summary:hover {
+                    color: #dcdcaa;
+                }
+                
+                .raw-response-details[open] summary {
+                    color: #dcdcaa;
+                    margin-bottom: 10px;
+                }
+                
+                .raw-response-source-label {
+                    color: #9da1a6;
+                    font-size: 11px;
+                    font-weight: bold;
+                    margin: 8px 0 4px 0;
+                }
+                
+                pre.raw-response-content {
+                    white-space: pre-wrap !important;
+                    overflow-wrap: anywhere;
+                    word-break: break-word;
+                    max-height: 500px;
+                    overflow: auto;
+                    background: #181818 !important;
+                    border: 1px solid #3a3a3a !important;
+                    border-radius: 4px !important;
+                    padding: 10px !important;
+                    color: #cecece;
+                    font-size: 12px;
+                    line-height: 1.5;
+                }
             </style>
         </head>
         <body>
             <div id="chat-container"></div>
                 <script>
                 let currentAssistantDiv = null;
+                
+                // Complete stream received by the GUI.
+                let currentAssistantRawText = '';
+                
+                // Independent snapshot received from the Python worker.
+                // null means the worker snapshot has not arrived yet.
+                let currentWorkerRawText = null;
 
                 window.appendUserMessage = function(text) {
                     clearStatus();
@@ -632,11 +692,16 @@ class ConsultantMainWindow(QMainWindow):
                     if (statusDiv) statusDiv.remove();
                 }
 
-                function startAssistantMessage() {
+                function startAssistantMessage(preserveWorkerRaw = false) {
                     clearStatus();
                     const container = document.getElementById('chat-container');
                     currentAssistantDiv = document.createElement('div');
                     currentAssistantDiv.className = 'message assistant';
+                    // Start collecting a new streamed response.
+                    currentAssistantRawText = '';
+                    if (!preserveWorkerRaw) {
+                        currentWorkerRawText = null;
+                    }
                     container.appendChild(currentAssistantDiv);
                 }
 
@@ -646,6 +711,9 @@ class ConsultantMainWindow(QMainWindow):
                     const container = document.getElementById('chat-container');
                     currentAssistantDiv = document.createElement('div');
                     currentAssistantDiv.className = 'message assistant';
+                    // Each prepared workflow step has independent response buffers.
+                    currentAssistantRawText = '';
+                    currentWorkerRawText = null;
                     container.appendChild(currentAssistantDiv);
                     window.scrollTo(0, document.body.scrollHeight);
                 };
@@ -654,87 +722,226 @@ class ConsultantMainWindow(QMainWindow):
                     if (!currentAssistantDiv) {
                         startAssistantMessage();
                     }
+                    // Preserve the complete streamed response.
+                    currentAssistantRawText += text;
+                    // Existing visible streaming behavior.
                     currentAssistantDiv.innerText += text;
+                };
+                
+                window.setWorkerRawResponse = function(text) {
+                    // Store the independent Python worker snapshot.
+                    currentWorkerRawText = String(text ?? '');
                 };
 
                 window.finalizeAssistantMessage = function(fullText) {
                     clearStatus();
+                
                     if (!currentAssistantDiv) {
-                        startAssistantMessage();
+                        // Preserve the worker snapshot if no streamed message
+                        // was created before finalization.
+                        startAssistantMessage(true);
+                    }
+                
+                    // ==========================================
+                    // 1. Collect all available response versions
+                    // ==========================================
+                    const finalText = String(fullText ?? '');
+                    const streamedText = currentAssistantRawText;
+                    const workerText = currentWorkerRawText;
+                    const rawSources = [];
+                
+                    // Worker-level snapshot.
+                    if (workerText !== null && workerText.length > 0) {
+                        rawSources.push({
+                            label: 'Worker-captured stream (consultant.engine on_chunk)',
+                            text: workerText
+                        });
+                    }
+                
+                    // GUI-level stream.
+                    // Include separately only if it differs from worker output.
+                    if (
+                        streamedText &&
+                        (workerText === null || streamedText !== workerText)
+                    ) {                        rawSources.push({
+                            label: 'GUI-captured stream',
+                            text: streamedText
+                        });
                     }
 
-                    let cleanedText = fullText.replace(/<tool_call>[\s\S]*?<\/tool_call>/g, '').trim();
-                    if (!cleanedText) cleanedText = fullText;
-
+                    // Final assistant content stored in state.messages.
+                    // Include it only if it differs from the available streams.
+                    if (
+                        finalText &&
+                        finalText !== workerText &&
+                        finalText !== streamedText
+                    ) {
+                        rawSources.push({
+                            label: 'Final assistant content (state.messages)',
+                            text: finalText
+                        });
+                    }
+                
+                    // Fallback.
+                    if (rawSources.length === 0) {
+                        rawSources.push({
+                            label: 'Final response',
+                            text: finalText
+                        });
+                    }
+                
+                    // ==========================================
+                    // 2. Normal visible response rendering
+                    // ==========================================
+                    // Keep existing filtering behavior unchanged.
+                    let cleanedText = finalText.replace(
+                        /<tool_call>[\s\S]*?<\/tool_call>/g,
+                        ''
+                    ).trim();
+                
+                    if (!cleanedText) {
+                        cleanedText = finalText;
+                    }
+                
                     let parsedHtml = '';
+                
                     if (typeof marked !== 'undefined') {
                         parsedHtml = marked.parse(cleanedText);
                     } else {
-                        parsedHtml = '<pre><code>' + cleanedText.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;") + '</code></pre>';
+                        parsedHtml =
+                            '<pre><code>' +
+                            cleanedText
+                                .replace(/&/g, "&amp;")
+                                .replace(/</g, "&lt;")
+                                .replace(/>/g, "&gt;") +
+                            '</code></pre>';
                     }
-
+                
                     currentAssistantDiv.innerHTML = parsedHtml;
-
-                    // Post-process DOM to wrap <pre> blocks with IDE header and Copy button
+                
+                    // ==========================================
+                    // 3. Existing code block processing
+                    // ==========================================
                     currentAssistantDiv.querySelectorAll('pre').forEach(pre => {
                         if (!pre.parentNode.classList.contains('code-wrapper')) {
                             const code = pre.querySelector('code');
+
                             let lang = 'CODE';
                             if (code) {
                                 const classList = Array.from(code.classList);
-                                const langClass = classList.find(c => c.startsWith('language-'));
+                                const langClass = classList.find(
+                                    c => c.startsWith('language-')
+                                );
                                 if (langClass) {
-                                    lang = langClass.replace('language-', '').toUpperCase();
+                                    lang = langClass
+                                        .replace('language-', '')
+                                        .toUpperCase();
                                 }
                             }
-
+                
                             const wrapper = document.createElement('div');
                             wrapper.className = 'code-wrapper';
-
+                
                             const header = document.createElement('div');
                             header.className = 'code-header';
-
+                
                             const titleSpan = document.createElement('span');
                             titleSpan.className = 'code-lang';
                             titleSpan.innerText = lang;
+                
                             header.appendChild(titleSpan);
-
+                
                             const btn = document.createElement('button');
                             btn.className = 'copy-btn';
                             btn.innerText = 'Copy';
+                
                             btn.onclick = () => {
-                                const textToCopy = code ? code.innerText : pre.innerText;
+                                const textToCopy = code
+                                    ? code.innerText
+                                    : pre.innerText;
+                
                                 const textarea = document.createElement('textarea');
+                
                                 textarea.value = textToCopy;
                                 textarea.style.position = 'fixed';
                                 textarea.style.opacity = '0';
+                
                                 document.body.appendChild(textarea);
+                
                                 textarea.focus();
                                 textarea.select();
+                
                                 try {
                                     const successful = document.execCommand('copy');
                                     btn.innerText = successful ? 'Copied!' : 'Failed';
                                 } catch (err) {
                                     btn.innerText = 'Error';
                                 }
+                
                                 document.body.removeChild(textarea);
+                
                                 setTimeout(() => btn.innerText = 'Copy', 2000);
                             };
+                
                             header.appendChild(btn);
-
                             pre.parentNode.insertBefore(wrapper, pre);
+                
                             wrapper.appendChild(header);
                             wrapper.appendChild(pre);
                         }
                     });
-
+                
+                
                     if (typeof hljs !== 'undefined') {
-                        currentAssistantDiv.querySelectorAll('pre code').forEach((block) => {
+                        currentAssistantDiv.querySelectorAll('pre code').forEach(block => {
                             hljs.highlightElement(block);
                         });
                     }
+                
+                    // ==========================================
+                    // 4. Raw Response Inspector
+                    // ==========================================
+                    const details = document.createElement('details');
+                    details.className = 'raw-response-details';
+                
+                    // No "open" attribute.
+                    // The inspector is therefore collapsed by default.
+                
+                    const summary = document.createElement('summary');
+                
+                    summary.textContent =
+                        '🔍 Inspect raw response (hidden content, tags, tool calls, etc.)';
+                
+                    details.appendChild(summary);
+                
+                    rawSources.forEach(source => {
+                        const sourceContainer = document.createElement('div');
+                        sourceContainer.className = 'raw-response-source';
 
+                        const label = document.createElement('div');
+                        label.className = 'raw-response-source-label';
+                        label.textContent = source.label;
+                        const rawPre = document.createElement('pre');
+                        rawPre.className = 'raw-response-content';
+                
+                        // IMPORTANT:
+                        // Display raw content as literal text.
+                        // Never interpret the response as HTML.
+                        rawPre.textContent = source.text;
+
+                        sourceContainer.appendChild(label);
+                        sourceContainer.appendChild(rawPre);
+                        details.appendChild(sourceContainer);
+                    });
+                
+                    currentAssistantDiv.insertBefore(details, currentAssistantDiv.firstChild);
+                                
+                    // ==========================================
+                    // 5. Reset buffers for the next response
+                    // ==========================================
                     currentAssistantDiv = null;
+                    currentAssistantRawText = '';
+                    currentWorkerRawText = null;
                     window.scrollTo(0, document.body.scrollHeight);
                 };
             </script>
@@ -822,6 +1029,7 @@ class ConsultantMainWindow(QMainWindow):
         )
 
         self.worker.chunk_received.connect(self.on_chunk)
+        self.worker.raw_response_received.connect(self.on_raw_response_received)
         self.worker.status_received.connect(self.on_status)
         self.worker.turn_finished.connect(self.on_turn_finished)
         self.worker.token_footer_received.connect(self.on_token_footer)
@@ -899,6 +1107,13 @@ class ConsultantMainWindow(QMainWindow):
 
         escaped_json = json.dumps(text)
         self.web_view.page().runJavaScript(f"appendChunk({escaped_json});")
+
+    def on_raw_response_received(self, raw_text):
+        """Receives the complete response captured by the worker and makes it available to the Raw Response Inspector."""
+        escaped_json = json.dumps(raw_text)
+        self.web_view.page().runJavaScript(
+            f"setWorkerRawResponse({escaped_json});"
+        )
 
     def on_status(self, msg):
         if self._in_prepare_mode and self._new_step_pending:
