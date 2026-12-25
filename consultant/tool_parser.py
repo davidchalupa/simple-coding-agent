@@ -1,7 +1,7 @@
 import re
 import json
 
-from consultant.guardrail_tools import fuzzy_extract_tool_calls
+from consultant.guardrails.tools import fuzzy_extract_tool_calls
 
 
 def extract_tool_requests(response_content):

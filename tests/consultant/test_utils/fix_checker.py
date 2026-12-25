@@ -11,7 +11,7 @@ import sys
 import tempfile
 import zipfile
 
-from consultant.change_verifier import parse_change_blocks, _check_block
+from consultant.guardrails.change_verifier import parse_change_blocks, _check_block
 
 # What the frozen repo needs at runtime. If the calibration run reports "No module named X", add X here.
 # ToDo: it will be better to initialize this based on requirements.txt rather than this hardcoded thing

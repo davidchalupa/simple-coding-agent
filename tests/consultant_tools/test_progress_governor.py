@@ -1,4 +1,4 @@
-from consultant.progress_governor import ProgressGovernor, MAX_STALLED_ROUNDS
+from consultant.guardrails.progress_governor import ProgressGovernor, MAX_STALLED_ROUNDS
 
 
 def req(name, **args):

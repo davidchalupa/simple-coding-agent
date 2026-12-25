@@ -6,11 +6,11 @@ from common.guardrail_tools import check_context_guardrail, is_pure_load_request
 from common.output_handler import stream_agent_response
 from consultant.tool_parser import extract_tool_requests
 from consultant.tool_processor import process_tool_requests
-from consultant.guardrail_tools import sanitize_response
+from consultant.guardrails.tools import sanitize_response
 from consultant.question_retrieval import retrieve_for_question, ENABLE_QUESTION_RETRIEVAL
-from consultant.progress_governor import ProgressGovernor
+from consultant.guardrails.progress_governor import ProgressGovernor
 from common.context_hygiene_utils import get_tokens_used
-from consultant.change_verifier import verify_answer_changes, change_problems
+from consultant.guardrails.change_verifier import verify_answer_changes, change_problems
 
 LEGACY_ROUND_CAPS = False  # True = old MAX_NO_PROGRESS_ROUNDS / MAX_CONSECUTIVE_READING_TURNS caps
 ENABLE_CHANGE_REPAIR = True  # one corrective round when proposed Before/After blocks do not match the files

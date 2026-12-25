@@ -1,6 +1,4 @@
-import os
-
-from consultant.change_verifier import change_problems
+from consultant.guardrails.change_verifier import change_problems
 
 T = "`" * 3  # a code fence, built here so this file contains no literal triple backticks
 
