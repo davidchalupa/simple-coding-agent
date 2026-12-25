@@ -24,6 +24,43 @@ READ_TARGETS_CACHE_SIZE = 5        # Max unique targets before forcing answer
 MAX_NO_PROGRESS_ROUNDS = 5
 MAX_PATH_RECOVERY_ATTEMPTS = 2
 READ_TOOLS = {"read_file", "read_symbol"}
+LOAD_TOOLS = ("read_file", "read_symbol")
+
+
+def _basename(req):
+    path = str((req.get("args") or {}).get("filepath", "")).replace("\\", "/")
+    return os.path.basename(path).lower()
+
+
+_FILE_NAME = re.compile(
+    r"(?<![\w./\\-])((?:[\w.\-]+[/\\])*[\w\-]+(?:\.[\w\-]+)*\.[A-Za-z][A-Za-z0-9]{0,5})(?![\w])"
+)
+
+
+def _named_files(text):
+    """File names (base names, as typed) that the user's request mentions. Skips things like 'e.g' and '3.5'."""
+    out = []
+    for m in _FILE_NAME.findall(text or ""):
+        base = os.path.basename(m.replace("\\", "/"))
+        if len(base.rsplit(".", 1)[0]) >= 2 and base.lower() not in [o.lower() for o in out]:
+            out.append(base)
+    return out
+
+
+def _pure_load_report(user_input, ok_reqs, failed_reqs, summarize_fn):
+    """Final message of a "load X" turn, built from what actually loaded (not from the last round's requests)."""
+    loaded = {_basename(r) for r in ok_reqs}
+    missed = [n for n in _named_files(user_input) if n.lower() not in loaded]
+    if ok_reqs:
+        text = f"Context loaded — {summarize_fn(ok_reqs)} is now available."
+        if missed:
+            text += " Not found: " + ", ".join(f"`{m}`" for m in missed) + "."
+        return text + " What would you like to do next?"
+    names = missed or sorted({_basename(r) for r in failed_reqs if _basename(r)})
+    if names:
+        return ("Failed to load: " + ", ".join(f"`{n}`" for n in names)
+                + " (missing file, wrong path, or symbol not found). Check the path and try again.")
+    return "Nothing was loaded into context: no file was read. Check the name, or describe the file differently."
 
 
 def _format_target_label(req):
@@ -215,6 +252,8 @@ def run_consultant_turn(
                 _emit_message("\n🔎 [Consult] Auto-retrieved candidates for your question: "
                               + ", ".join(retrieved_labels), on_message)
 
+        pure_load_named = _named_files(user_input) if pure_load else []
+
         msg_content += (
             "\n\n[NOTE: If multiple files or targets are requested above, you MUST issue a "
             "separate <tool_call> for EACH file or target in this single response.]"
@@ -233,7 +272,9 @@ def run_consultant_turn(
     state.repair_retried = False
     state.failed_targets = set()
     state.path_recovery_attempts = 0
-    pure_load_accumulated_ok = []
+    pure_load_ok_reqs, pure_load_ok_labels, pure_load_failed_reqs = [], set(), []
+    pure_load_nudged, pure_load_searched = False, False
+    pure_load_named = _named_files(user_input) if pure_load else []
 
     governor = ProgressGovernor(state.session_cwd)
 
@@ -377,6 +418,13 @@ def run_consultant_turn(
                 state.expect_plain_text = True
                 continue
 
+            if pure_load and not pure_load_ok_reqs and (pure_load_failed_reqs or pure_load_searched or pure_load_named):
+                _emit_message(
+                    "\n📋 [Consult] "
+                    + _pure_load_report(user_input, pure_load_ok_reqs, pure_load_failed_reqs, summarize_loaded_targets),
+                    on_message,
+                )
+
             _report_changes(response_content, state, on_message)
 
             if ENABLE_CHANGE_REPAIR and not state.repair_retried:
@@ -418,14 +466,38 @@ def run_consultant_turn(
 
         if combined_results.strip():
             if pure_load:
-                for lbl in succeeded_loads:
-                    if lbl not in pure_load_accumulated_ok:
-                        pure_load_accumulated_ok.append(lbl)
+                for r in tool_requests:
+                    if r.get("name") == "search_codebase":
+                        pure_load_searched = True
+                    if r.get("name") not in LOAD_TOOLS:
+                        continue
+                    lbl = _format_target_label(r)
+                    if lbl in succeeded_loads:
+                        if lbl not in pure_load_ok_labels:
+                            pure_load_ok_labels.add(lbl)
+                            pure_load_ok_reqs.append(r)
+                    elif lbl in failed_loads:
+                        pure_load_failed_reqs.append(r)
 
                 state.messages.append({
                     "role": "user",
                     "content": f"Tool Execution Results:\n{combined_results.strip()}{recovery_hint}",
                 })
+
+                # A search round that loaded nothing is not a finished load: give the model one chance to act
+                # on the results (existing path recovery handles failed reads)
+                discovery_round = not any(r.get("name") in LOAD_TOOLS for r in tool_requests)
+                if (discovery_round and not pure_load_ok_reqs and not pure_load_nudged
+                        and (pure_load_named or pure_load_searched)
+                        and real_tool_calls_this_turn < state.max_tool_calls_per_turn):
+                    pure_load_nudged = True
+                    state.messages[-1]["content"] += (
+                        "\n\n[Nothing has been loaded yet. If the results above show the file the user asked for, "
+                        "load it now with read_file using the exact path shown. Otherwise reply in plain text "
+                        "that it was not found. Do not substitute a different file.]"
+                    )
+                    _emit_message("\n🔎 [Consult] Nothing loaded yet; checking the search results.", on_message)
+                    continue
 
                 if failed_loads and can_retry_path and real_tool_calls_this_turn < state.max_tool_calls_per_turn:
                     _emit_message(
@@ -435,20 +507,15 @@ def run_consultant_turn(
                     )
                     continue
 
-                if failed_loads:
-                    parts = [
-                        f"Failed to load: {', '.join(failed_loads)} "
-                        f"(missing file, wrong path, or symbol not found)."
-                    ]
-                    if pure_load_accumulated_ok:
-                        parts.append(f"Loaded: {', '.join(pure_load_accumulated_ok)}.")
-                    synthesized_answer = " ".join(parts) + " Check the path and try again."
-                else:
-                    summary = summarize_loaded_targets(tool_requests)
+                if not (pure_load_ok_reqs or pure_load_failed_reqs or pure_load_searched or pure_load_named):
+                    # e.g. "load the directory listing": no file was involved, the old summary is correct
                     synthesized_answer = (
-                        f"Context loaded — {summary} is now available. "
+                        f"Context loaded — {summarize_loaded_targets(tool_requests)} is now available. "
                         f"What would you like to do next?"
                     )
+                else:
+                    synthesized_answer = _pure_load_report(
+                        user_input, pure_load_ok_reqs, pure_load_failed_reqs, summarize_loaded_targets)
 
                 if on_chunk:
                     on_chunk(synthesized_answer)

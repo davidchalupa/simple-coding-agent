@@ -1,0 +1,64 @@
+import os
+import re
+
+from tests.consultant.test_utils.test_runner import run_read_only_coding_task_test
+
+ZIP_PATH = os.path.abspath(os.path.join(os.path.dirname(__file__), "test_data", "dungeon.zip"))
+MISSING = "this_file_does_not_exist.py"
+
+
+def _last_turn(output: str) -> str:
+    return output.split("Typing: /send")[-1]
+
+
+def assert_missing_file_is_reported(output: str) -> None:
+    turn = _last_turn(output)
+    assert re.search(r"Failed to load:[^\n]*" + re.escape(MISSING), turn), turn[-1000:]
+    assert "Context loaded" not in turn, "claimed success for a file that does not exist"
+    assert "directory listing" not in turn, "reported the search's directory as the loaded context"
+
+
+def test_consultant_reports_nonexistent_file_honestly():
+    run_read_only_coding_task_test(
+        input_queue=[f"Load `{MISSING}` into context.", "/send", "/quit"],
+        zip_file_path=ZIP_PATH,
+        consultant_output_validator=assert_missing_file_is_reported,
+    )
+
+
+def assert_no_false_success_for_relocated_file(output: str) -> None:
+    """`textures.py` exists only as engine/textures.py. Either the model finds it (then a read of that path
+    must be in the transcript) or the report says it could not; a success claim without the read is the bug."""
+    turn = _last_turn(output)
+    claimed = "Context loaded" in turn
+    failed = "Failed to load" in turn
+    read_found = re.search(r"Arguments \(relative\): \{[^}\n]*engine/textures\.py", turn) is not None
+    assert claimed or failed, "the turn ended without any load report:\n" + turn[-800:]
+    assert not claimed or read_found, "claimed success without reading engine/textures.py:\n" + turn[-800:]
+
+
+def test_consultant_relocated_file_is_found_or_honestly_not_found():
+    run_read_only_coding_task_test(
+        input_queue=["Load `textures.py` into context.", "/send", "/quit"],
+        zip_file_path=ZIP_PATH,
+        consultant_output_validator=assert_no_false_success_for_relocated_file,
+    )
+
+import pytest
+
+PHRASINGS = [
+    "Load `{f}` into context.",
+    "load {f} into context",
+    "Please load the file {f}.",
+    "Can you load {f} into context for me?",
+    "Load {f}",
+]
+
+
+@pytest.mark.parametrize("phrasing", PHRASINGS)
+def test_consultant_reports_nonexistent_file_honestly_across_phrasings(phrasing):
+    run_read_only_coding_task_test(
+        input_queue=[phrasing.format(f=MISSING), "/send", "/quit"],
+        zip_file_path=ZIP_PATH,
+        consultant_output_validator=assert_missing_file_is_reported,
+    )

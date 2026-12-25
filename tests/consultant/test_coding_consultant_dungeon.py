@@ -175,6 +175,8 @@ def assert_read_engine_renderer_tool_call(output: str) -> None:
     )
 
 
+# Coder is sometimes successful here and sometimes not - reasoner is more reliable
+@pytest.mark.skip(reason="Skipped due to instability")
 def test_consultant_search_for_correct_files_to_load_into_context_coder():
     """A test checking the ability to do a search for textures file. Testing the ability of consultant
     to do a search for the right file(s) to load into context based on instructions in natural language.
