@@ -454,6 +454,21 @@ def _query_tokens(query):
     return tokens[:6]
 
 
+def _name_pieces(text):
+    """Lowercase word pieces of a path or identifier (split on _ . / and camelCase), lightly stemmed."""
+    pieces = set()
+    for p in re.findall(r"[A-Z]+(?=[A-Z][a-z])|[A-Z]?[a-z]+|[A-Z]+|\d+", re.sub(r"[_./\\-]", " ", text)):
+        p = p.lower()
+        if len(p) > 4 and p.endswith("s"):
+            p = p[:-1]
+        pieces.add(p)
+    return pieces
+
+
+def _looks_like_filename(query):
+    return bool(re.fullmatch(r"[\w./\\-]+\.[A-Za-z][A-Za-z0-9]{0,5}", query.strip()))
+
+
 def search_codebase(dir_path=".", query="", is_regex=False, max_matches=50, root=None):
     """
     Native Python grep equivalent. Searches file contents AND file names for a string or regex.
@@ -571,12 +586,14 @@ def search_codebase(dir_path=".", query="", is_regex=False, max_matches=50, root
                 return msg
 
             file_scores, def_hits = {}, []
+            filename_query = _looks_like_filename(raw_query)
             for fp in iter_files():
                 rp = rel(fp)
-                score = sum(1 for t in tokens if t in rp.lower())
+                rp_pieces = _name_pieces(rp)
+                score = sum(1 for t in tokens if t in rp_pieces)
                 if score and is_dir:
                     file_scores[rp] = score
-                if fp.suffix != ".py":
+                if fp.suffix != ".py" or filename_query:
                     continue
                 try:
                     if fp.stat().st_size > _MAX_SEARCH_FILE_BYTES:
@@ -586,7 +603,8 @@ def search_codebase(dir_path=".", query="", is_regex=False, max_matches=50, root
                             m = _DEF_LINE.match(line)
                             if not m:
                                 continue
-                            hit = [t for t in tokens if t in m.group(1).lower()]
+                            name_pieces = _name_pieces(m.group(1))
+                            hit = [t for t in tokens if t in name_pieces]
                             if hit:
                                 def_hits.append((len(hit), rp, line_no, line.strip()[:100]))
                 except (UnicodeDecodeError, PermissionError, OSError):

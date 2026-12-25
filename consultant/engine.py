@@ -37,6 +37,25 @@ _FILE_NAME = re.compile(
 )
 
 
+_POLITE_PREFIX = re.compile(
+    r"^\s*(?:(?:hey|hi|hello|ok|okay|so)\b[,!.\s]*)?(?:please\b[,\s]*)?"
+    r"(?:(?:can|could|would|will)\s+you(?:\s+please)?|i(?:'d|\s+would)\s+like\s+you\s+to"
+    r"|i\s+(?:need|want)\s+you\s+to|would\s+you\s+mind)\s+",
+    re.I,
+)
+
+
+def _normalize_request(text):
+    """'Can you load X into context for me?' -> 'Load X into context' (politeness wrappers removed)."""
+    t = _POLITE_PREFIX.sub("", text or "").strip()
+    t = re.sub(r"(?:\s*,?\s*please)?(?:\s+for\s+me)?\s*[?.!]*\s*$", "", t, flags=re.I)
+    return t[:1].upper() + t[1:] if t else t
+
+
+def _is_pure_load(text):
+    return bool(is_pure_load_request(text) or is_pure_load_request(_normalize_request(text)))
+
+
 def _named_files(text):
     """File names (base names, as typed) that the user's request mentions. Skips things like 'e.g' and '3.5'."""
     out = []
@@ -238,7 +257,7 @@ def run_consultant_turn(
     stop_event=None
 ):
     """Unified execution loop containing all guardrails, violations tracking, and tool caps."""
-    pure_load = is_pure_load_request(user_input)
+    pure_load = _is_pure_load(user_input)
     msg_content = user_input
     if pure_load:
         if is_reasoner and not pure_load and ENABLE_QUESTION_RETRIEVAL:

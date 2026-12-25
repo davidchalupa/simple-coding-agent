@@ -62,3 +62,27 @@ def test_consultant_reports_nonexistent_file_honestly_across_phrasings(phrasing)
         zip_file_path=ZIP_PATH,
         consultant_output_validator=assert_missing_file_is_reported,
     )
+
+
+EXISTING_FILES = ["dungeon.py", "ui/common.py"]
+
+
+def assert_existing_file_is_loaded_for(path):
+    def validator(output: str) -> None:
+        turn = _last_turn(output)
+        read = re.search(r"Arguments \(relative\): \{[^}\n]*" + re.escape(path), turn)
+        assert read, f"no executed read of {path}:\n" + turn[-800:]
+        assert "Failed to load" not in turn and "Not found:" not in turn, turn[-800:]
+        assert "Context loaded" in turn and os.path.basename(path) in turn, \
+            "no 'Context loaded' report for an existing file:\n" + turn[-800:]
+    return validator
+
+
+@pytest.mark.parametrize("path", EXISTING_FILES)
+@pytest.mark.parametrize("phrasing", PHRASINGS)
+def test_consultant_loads_existing_file_across_phrasings(phrasing, path):
+    run_read_only_coding_task_test(
+        input_queue=[phrasing.format(f=path), "/send", "/quit"],
+        zip_file_path=ZIP_PATH,
+        consultant_output_validator=assert_existing_file_is_loaded_for(path),
+    )
