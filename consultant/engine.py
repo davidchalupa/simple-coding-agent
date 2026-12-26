@@ -322,25 +322,25 @@ def run_consultant_turn(
     pure_load = _is_pure_load(user_input)
     msg_content = user_input
     if pure_load:
-        if is_reasoner and not pure_load and ENABLE_QUESTION_RETRIEVAL:
-            try:
-                retrieved_block, retrieved_labels = retrieve_for_question(user_input, state)
-            except Exception as e:
-                retrieved_block, retrieved_labels = "", []
-                _emit_message(f"\n⚠️ [Consult] Retrieval skipped: {e}", on_message)
-            if retrieved_block:
-                msg_content += "\n\n" + retrieved_block
-                _emit_message("\n🔎 [Consult] Auto-retrieved candidates for your question: "
-                              + ", ".join(retrieved_labels), on_message)
-
-        pure_load_named = _named_files(user_input) if pure_load else []
-        pure_load_named_paths = _named_paths(user_input) if pure_load else []
-        pure_load_attempted, pure_load_last_remaining = [], None
-
         msg_content += (
             "\n\n[NOTE: If multiple files or targets are requested above, you MUST issue a "
             "separate <tool_call> for EACH file or target in this single response.]"
         )
+
+    if is_reasoner and not pure_load and ENABLE_QUESTION_RETRIEVAL:
+        try:
+            retrieved_block, retrieved_labels = retrieve_for_question(user_input, state)
+        except Exception as e:
+            retrieved_block, retrieved_labels = "", []
+            _emit_message(f"\n⚠️ [Consult] Retrieval skipped: {e}", on_message)
+        if retrieved_block:
+            msg_content += "\n\n" + retrieved_block
+            _emit_message("\n🔎 [Consult] Auto-retrieved candidates for your question: "
+                          + ", ".join(retrieved_labels), on_message)
+
+    pure_load_named = _named_files(user_input) if pure_load else []
+    pure_load_named_paths = _named_paths(user_input) if pure_load else []
+    pure_load_attempted, pure_load_last_remaining = [], None
 
     state.messages.append({"role": "user", "content": msg_content})
 

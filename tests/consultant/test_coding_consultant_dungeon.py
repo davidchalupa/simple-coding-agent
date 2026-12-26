@@ -406,6 +406,8 @@ def assert_localized_ui_common_and_fix(output: str) -> None:
         "localized": localized,
         "tool_calls": len(reads),
         "retrieved": bool(re.search(r"Auto-retrieved candidates[^\n]*ui/common\.py", output)),
+        "retrieved_labels": re.findall(r"Auto-retrieved candidates for your question: ([^\n]*)", output),
+        "repair_rounds": output.count("asking the model to correct"),
         "fixes": legacy_fixes,
         "diagnosis": names_double_conversion(final),
         "diagnosis_anywhere": names_double_conversion(output),
