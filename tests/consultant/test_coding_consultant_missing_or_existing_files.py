@@ -86,3 +86,48 @@ def test_consultant_loads_existing_file_across_phrasings(phrasing, path):
         zip_file_path=ZIP_PATH,
         consultant_output_validator=assert_existing_file_is_loaded_for(path),
     )
+
+def assert_all_files_loaded(paths):
+    def validator(output: str) -> None:
+        turn = _last_turn(output)
+        missing = [p for p in paths
+                   if not re.search(r"Arguments \(relative\): \{[^}\n]*" + re.escape(p), turn)]
+        assert not missing, f"no executed read for {missing}:\n" + turn[-900:]
+        assert "Context loaded" in turn, "no 'Context loaded' report:\n" + turn[-900:]
+        assert "Not found" not in turn and "Failed to load" not in turn, turn[-900:]
+    return validator
+
+
+SELF_FILES = ["coding_consultant.py", "consultant/engine.py", "consultant/import_map.py",
+              "consultant/question_retrieval.py"]
+DUNGEON_FILES = ["dungeon.py", "ui/common.py", "ui/hud.py", "engine/textures.py"]
+
+MULTI_PHRASINGS = [
+    "Load `{a}`, `{b}`, `{c}` and `{d}` into context.",
+    "load {a}, {b}, {c}, {d} into context",
+    "Can you load {a}, {b}, {c} and {d} into context for me?",
+]
+
+
+def _multi(phrasing, files):
+    return phrasing.format(a=files[0], b=files[1], c=files[2], d=files[3])
+
+
+PROJECT_ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), "../.."))
+
+@pytest.mark.parametrize("phrasing", MULTI_PHRASINGS)
+def test_consultant_loads_several_named_files_in_its_own_repo(phrasing):
+    run_read_only_coding_task_test(
+        input_queue=[_multi(phrasing, SELF_FILES), "/send", "/quit"],
+        working_directory=PROJECT_ROOT,
+        consultant_output_validator=assert_all_files_loaded(SELF_FILES),
+    )
+
+
+@pytest.mark.parametrize("phrasing", MULTI_PHRASINGS)
+def test_consultant_loads_several_named_files_in_dungeon(phrasing):
+    run_read_only_coding_task_test(
+        input_queue=[_multi(phrasing, DUNGEON_FILES), "/send", "/quit"],
+        zip_file_path=ZIP_PATH,
+        consultant_output_validator=assert_all_files_loaded(DUNGEON_FILES),
+    )

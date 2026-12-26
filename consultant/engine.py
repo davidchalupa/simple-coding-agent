@@ -66,6 +66,70 @@ def _named_files(text):
     return out
 
 
+def _named_paths(text):
+    """File paths exactly as the user typed them (with directories), in order, without duplicates."""
+    out, seen = [], set()
+    for m in _FILE_NAME.findall(text or ""):
+        p = m.replace("\\", "/")
+        if p.startswith("./"):
+            p = p[2:]
+        base = os.path.basename(p)
+        if len(base.rsplit(".", 1)[0]) >= 2 and p.lower() not in seen:
+            seen.add(p.lower())
+            out.append(p)
+    return out
+
+
+def _was_attempted(typed, attempted):
+    """True if a read already targeted the typed path: same path, a longer path ending with it, or (for a name
+    typed without a directory) any file with that base name."""
+    t = typed.replace("\\", "/").lower()
+    if t.startswith("./"):
+        t = t[2:]
+    for a in attempted:
+        a = str(a).replace("\\", "/").lower()
+        if a == t or a.endswith("/" + t):
+            return True
+        if "/" not in t and os.path.basename(a) == t:
+            return True
+    return False
+
+
+def _resolve_named_path(typed, root):
+    """Path to read for a name the user typed: the typed path if it exists; for a name typed without a directory,
+    the unique file with that base name in the repo; otherwise the typed path unchanged (it will fail honestly)."""
+    from common.tool_definitions import IGNORE_DIRS
+    p = typed.replace("\\", "/")
+    if p.startswith("./"):
+        p = p[2:]
+    if os.path.isfile(os.path.join(root, p)):
+        return p
+    if "/" not in p:
+        hits = []
+        for r, dirs, files in os.walk(root):
+            dirs[:] = [d for d in dirs if d not in IGNORE_DIRS and not d.startswith(".")]
+            if p in files:
+                hits.append(os.path.relpath(os.path.join(r, p), root).replace("\\", "/"))
+        if len(hits) == 1:
+            return hits[0]
+    return p
+
+
+def _record_load_round(reqs, succeeded, failed, ok_reqs, ok_labels, failed_reqs, attempted):
+    """Books the load requests of one round: what was attempted, what loaded, what failed."""
+    for r in reqs:
+        if r.get("name") not in LOAD_TOOLS:
+            continue
+        attempted.append(str((r.get("args") or {}).get("filepath", "")))
+        lbl = _format_target_label(r)
+        if lbl in succeeded:
+            if lbl not in ok_labels:
+                ok_labels.add(lbl)
+                ok_reqs.append(r)
+        elif lbl in failed:
+            failed_reqs.append(r)
+
+
 def _pure_load_report(user_input, ok_reqs, failed_reqs, summarize_fn):
     """Final message of a "load X" turn, built from what actually loaded (not from the last round's requests)."""
     loaded = {_basename(r) for r in ok_reqs}
@@ -272,6 +336,8 @@ def run_consultant_turn(
                               + ", ".join(retrieved_labels), on_message)
 
         pure_load_named = _named_files(user_input) if pure_load else []
+        pure_load_named_paths = _named_paths(user_input) if pure_load else []
+        pure_load_attempted, pure_load_autoloaded = [], False
 
         msg_content += (
             "\n\n[NOTE: If multiple files or targets are requested above, you MUST issue a "
@@ -485,18 +551,10 @@ def run_consultant_turn(
 
         if combined_results.strip():
             if pure_load:
-                for r in tool_requests:
-                    if r.get("name") == "search_codebase":
-                        pure_load_searched = True
-                    if r.get("name") not in LOAD_TOOLS:
-                        continue
-                    lbl = _format_target_label(r)
-                    if lbl in succeeded_loads:
-                        if lbl not in pure_load_ok_labels:
-                            pure_load_ok_labels.add(lbl)
-                            pure_load_ok_reqs.append(r)
-                    elif lbl in failed_loads:
-                        pure_load_failed_reqs.append(r)
+                if any(r.get("name") == "search_codebase" for r in tool_requests):
+                    pure_load_searched = True
+                _record_load_round(tool_requests, succeeded_loads, failed_loads, pure_load_ok_reqs,
+                                   pure_load_ok_labels, pure_load_failed_reqs, pure_load_attempted)
 
                 state.messages.append({
                     "role": "user",
@@ -505,6 +563,30 @@ def run_consultant_turn(
 
                 # A search round that loaded nothing is not a finished load: give the model one chance to act
                 # on the results (existing path recovery handles failed reads)
+                remaining = [p for p in pure_load_named_paths if not _was_attempted(p, pure_load_attempted)]
+                if (remaining and not pure_load_autoloaded
+                        and real_tool_calls_this_turn < state.max_tool_calls_per_turn):
+                    pure_load_autoloaded = True
+                    auto_reqs = [
+                        {"name": "read_file",
+                         "args": {"filepath": _resolve_named_path(p, state.session_cwd),
+                                  "start_line": 1, "max_lines": -1}}
+                        for p in remaining
+                    ]
+                    _emit_message("\n📥 [Consult] Loading the other files you named: "
+                                  + ", ".join(r["args"]["filepath"] for r in auto_reqs), on_message)
+                    state.messages.append({
+                        "role": "assistant",
+                        "content": "\n".join(f"<tool_call>{json.dumps(r)}</tool_call>" for r in auto_reqs),
+                    })
+                    auto_results, real_tool_calls_this_turn = process_tool_requests(
+                        state, "", auto_reqs, real_tool_calls_this_turn, approval_callback=approval_callback)
+                    auto_ok, auto_failed = _partition_load_results(auto_reqs, auto_results)
+                    _record_load_round(auto_reqs, auto_ok, auto_failed, pure_load_ok_reqs,
+                                       pure_load_ok_labels, pure_load_failed_reqs, pure_load_attempted)
+                    state.messages.append({"role": "user",
+                                           "content": f"Tool Execution Results:\n{auto_results.strip()}"})
+
                 discovery_round = not any(r.get("name") in LOAD_TOOLS for r in tool_requests)
                 if (discovery_round and not pure_load_ok_reqs and not pure_load_nudged
                         and (pure_load_named or pure_load_searched)
