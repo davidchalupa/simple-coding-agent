@@ -405,6 +405,7 @@ def assert_localized_ui_common_and_fix(output: str) -> None:
         "blocks": result["blocks"],
         "localized": localized,
         "tool_calls": len(reads),
+        "retrieved": bool(re.search(r"Auto-retrieved candidates[^\n]*ui/common\.py", output)),
         "fixes": legacy_fixes,
         "diagnosis": names_double_conversion(final),
         "diagnosis_anywhere": names_double_conversion(output),
