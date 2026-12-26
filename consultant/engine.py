@@ -25,7 +25,6 @@ MAX_NO_PROGRESS_ROUNDS = 5
 MAX_PATH_RECOVERY_ATTEMPTS = 2
 READ_TOOLS = {"read_file", "read_symbol"}
 LOAD_TOOLS = ("read_file", "read_symbol")
-MAX_LOAD_NUDGES = 2  # times the model is asked to request named files it has not requested yet
 
 
 def _basename(req):
@@ -338,7 +337,7 @@ def run_consultant_turn(
 
         pure_load_named = _named_files(user_input) if pure_load else []
         pure_load_named_paths = _named_paths(user_input) if pure_load else []
-        pure_load_attempted, pure_load_nudges = [], 0
+        pure_load_attempted, pure_load_last_remaining = [], None
 
         msg_content += (
             "\n\n[NOTE: If multiple files or targets are requested above, you MUST issue a "
@@ -565,18 +564,17 @@ def run_consultant_turn(
                 # A search round that loaded nothing is not a finished load: give the model one chance to act
                 # on the results (existing path recovery handles failed reads)
                 remaining = [p for p in pure_load_named_paths if not _was_attempted(p, pure_load_attempted)]
-                if (remaining and pure_load_nudges < MAX_LOAD_NUDGES
+                made_progress = pure_load_last_remaining is None or len(remaining) < pure_load_last_remaining
+                if (remaining and made_progress
                         and real_tool_calls_this_turn < state.max_tool_calls_per_turn):
-                    pure_load_nudges += 1
+                    pure_load_last_remaining = len(remaining)
                     state.messages[-1]["content"] += (
-                            "\n\n[Named in the user's request but not requested yet: "
-                            + ", ".join(f"`{p}`" for p in remaining)
-                            + ". Request each one now with read_file, one tool call per file, using the exact path "
-                              "shown in the results above (if no path is known, search for the file name first). "
-                              "Do not answer in text yet.]"
+                        "\n\n[Named in the user's request but not requested yet: "
+                        + ", ".join(f"`{p}`" for p in remaining)
+                        + ". Request the next one now with read_file, using the exact path shown above "
+                        "(if no path is known, search for the file name first). Do not answer in text yet.]"
                     )
-                    _emit_message(f"\n🔎 [Consult] Not requested yet: {', '.join(remaining)} "
-                                  f"({pure_load_nudges}/{MAX_LOAD_NUDGES}).", on_message)
+                    _emit_message(f"\n🔎 [Consult] Not requested yet: {', '.join(remaining)}.", on_message)
                     continue
 
                 discovery_round = not any(r.get("name") in LOAD_TOOLS for r in tool_requests)
