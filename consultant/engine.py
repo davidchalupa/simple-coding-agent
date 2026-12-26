@@ -25,6 +25,7 @@ MAX_NO_PROGRESS_ROUNDS = 5
 MAX_PATH_RECOVERY_ATTEMPTS = 2
 READ_TOOLS = {"read_file", "read_symbol"}
 LOAD_TOOLS = ("read_file", "read_symbol")
+MAX_LOAD_NUDGES = 2  # times the model is asked to request named files it has not requested yet
 
 
 def _basename(req):
@@ -137,7 +138,7 @@ def _pure_load_report(user_input, ok_reqs, failed_reqs, summarize_fn):
     if ok_reqs:
         text = f"Context loaded — {summarize_fn(ok_reqs)} is now available."
         if missed:
-            text += " Not found: " + ", ".join(f"`{m}`" for m in missed) + "."
+            text += " Not loaded: " + ", ".join(f"`{m}`" for m in missed) + "."
         return text + " What would you like to do next?"
     names = missed or sorted({_basename(r) for r in failed_reqs if _basename(r)})
     if names:
@@ -337,7 +338,7 @@ def run_consultant_turn(
 
         pure_load_named = _named_files(user_input) if pure_load else []
         pure_load_named_paths = _named_paths(user_input) if pure_load else []
-        pure_load_attempted, pure_load_autoloaded = [], False
+        pure_load_attempted, pure_load_nudges = [], 0
 
         msg_content += (
             "\n\n[NOTE: If multiple files or targets are requested above, you MUST issue a "
@@ -503,7 +504,7 @@ def run_consultant_turn(
                 state.expect_plain_text = True
                 continue
 
-            if pure_load and not pure_load_ok_reqs and (pure_load_failed_reqs or pure_load_searched or pure_load_named):
+            if pure_load and (pure_load_failed_reqs or pure_load_searched or pure_load_named):
                 _emit_message(
                     "\n📋 [Consult] "
                     + _pure_load_report(user_input, pure_load_ok_reqs, pure_load_failed_reqs, summarize_loaded_targets),
@@ -564,28 +565,19 @@ def run_consultant_turn(
                 # A search round that loaded nothing is not a finished load: give the model one chance to act
                 # on the results (existing path recovery handles failed reads)
                 remaining = [p for p in pure_load_named_paths if not _was_attempted(p, pure_load_attempted)]
-                if (remaining and not pure_load_autoloaded
+                if (remaining and pure_load_nudges < MAX_LOAD_NUDGES
                         and real_tool_calls_this_turn < state.max_tool_calls_per_turn):
-                    pure_load_autoloaded = True
-                    auto_reqs = [
-                        {"name": "read_file",
-                         "args": {"filepath": _resolve_named_path(p, state.session_cwd),
-                                  "start_line": 1, "max_lines": -1}}
-                        for p in remaining
-                    ]
-                    _emit_message("\n📥 [Consult] Loading the other files you named: "
-                                  + ", ".join(r["args"]["filepath"] for r in auto_reqs), on_message)
-                    state.messages.append({
-                        "role": "assistant",
-                        "content": "\n".join(f"<tool_call>{json.dumps(r)}</tool_call>" for r in auto_reqs),
-                    })
-                    auto_results, real_tool_calls_this_turn = process_tool_requests(
-                        state, "", auto_reqs, real_tool_calls_this_turn, approval_callback=approval_callback)
-                    auto_ok, auto_failed = _partition_load_results(auto_reqs, auto_results)
-                    _record_load_round(auto_reqs, auto_ok, auto_failed, pure_load_ok_reqs,
-                                       pure_load_ok_labels, pure_load_failed_reqs, pure_load_attempted)
-                    state.messages.append({"role": "user",
-                                           "content": f"Tool Execution Results:\n{auto_results.strip()}"})
+                    pure_load_nudges += 1
+                    state.messages[-1]["content"] += (
+                            "\n\n[Named in the user's request but not requested yet: "
+                            + ", ".join(f"`{p}`" for p in remaining)
+                            + ". Request each one now with read_file, one tool call per file, using the exact path "
+                              "shown in the results above (if no path is known, search for the file name first). "
+                              "Do not answer in text yet.]"
+                    )
+                    _emit_message(f"\n🔎 [Consult] Not requested yet: {', '.join(remaining)} "
+                                  f"({pure_load_nudges}/{MAX_LOAD_NUDGES}).", on_message)
+                    continue
 
                 discovery_round = not any(r.get("name") in LOAD_TOOLS for r in tool_requests)
                 if (discovery_round and not pure_load_ok_reqs and not pure_load_nudged

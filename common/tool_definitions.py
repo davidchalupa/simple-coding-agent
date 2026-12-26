@@ -528,7 +528,7 @@ def search_codebase(dir_path=".", query="", is_regex=False, max_matches=50, root
         for fp in iter_files():
             scanned += 1
             rp = rel(fp)
-            if is_dir and pattern.search(rp):
+            if is_dir and (pattern.search(rp) or pattern.search(os.path.basename(rp))):
                 name_hits.append(rp)
             try:
                 if fp.stat().st_size > _MAX_SEARCH_FILE_BYTES:
