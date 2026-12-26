@@ -80,3 +80,20 @@ def test_answer_without_blocks_is_reported():
 
 def test_unmatched_before_is_reported():
     assert check_answer(answer(*MISMATCH), ZIP_PATH, CHECK_SCRIPT)["verdict"] == "apply_failed"
+
+
+from tests.consultant.test_utils.fix_checker import _into_repo
+
+
+def test_into_repo_maps_foreign_absolute_paths_by_suffix(tmp_path):
+    (tmp_path / "ui").mkdir()
+    (tmp_path / "ui" / "common.py").write_text("x = 1\n")
+    assert _into_repo("/tmp/agent_coding_sandbox_x/ui/common.py", str(tmp_path)) == "ui/common.py"
+    assert _into_repo("ui/common.py", str(tmp_path)) == "ui/common.py"
+    inside = str(tmp_path / "ui" / "common.py")
+    assert _into_repo(inside, str(tmp_path)) == inside
+
+
+def test_absolute_sandbox_path_in_an_answer_is_scored_on_the_fresh_copy():
+    changes = [("/tmp/agent_coding_sandbox_deadbeef/" + ONE_LINER[0][0], ONE_LINER[0][1], ONE_LINER[0][2])]
+    assert check_answer(answer(*changes), ZIP_PATH, CHECK_SCRIPT)["verdict"] == "pass"

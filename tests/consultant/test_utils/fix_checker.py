@@ -89,6 +89,25 @@ def _prepare_repo(zip_path, dest):
     return dest
 
 
+def _inside(path, root):
+    root = os.path.normcase(os.path.abspath(root))
+    p = os.path.normcase(os.path.abspath(path))
+    return p == root or p.startswith(root + os.sep)
+
+
+def _into_repo(path, repo):
+    """The model sometimes copies an absolute path it saw in a tool result (the consultant's own sandbox).
+    Map it onto the fresh copy by the longest path suffix that exists there."""
+    if not path or not os.path.isabs(path) or _inside(path, repo):
+        return path
+    parts = [p for p in path.replace("\\", "/").split("/") if p]
+    for k in range(len(parts)):
+        cand = "/".join(parts[k:])
+        if os.path.isfile(os.path.join(repo, cand)):
+            return cand
+    return path
+
+
 def _run_check(repo, check_script, timeout, python):
     env = dict(os.environ)
     env.pop("VIRTUAL_ENV", None)
@@ -96,6 +115,7 @@ def _run_check(repo, check_script, timeout, python):
     env.update(
         SDL_VIDEODRIVER="dummy", SDL_AUDIODRIVER="dummy", PYGAME_HIDE_SUPPORT_PROMPT="1",
         PYTHONDONTWRITEBYTECODE="1",
+        PYTHONWARNINGS="ignore",
         PYTHONPATH=repo,
     )
     try:
@@ -125,19 +145,10 @@ def _dedupe_change_blocks(raw_blocks):
     """Keep the last block when a change number repeats (self-correction),
     while also deduplicating identical (path, before, after) blocks."""
     # If blocks carry a change number (e.g. "num" or "index"), keep the last one per number.
-    num_keys = ("num", "number", "change_num", "index")
-    has_nums = any(any(k in b and b[k] is not None for k in num_keys) for b in raw_blocks)
-
-    if has_nums:
-        last_pos = {}
-        for i, b in enumerate(raw_blocks):
-            num = next((b[k] for k in num_keys if k in b and b[k] is not None), None)
-            key = ("num", num) if num is not None else ("raw", i)
-            last_pos[key] = i
-        kept_indices = sorted(last_pos.values())
-        ordered = [raw_blocks[i] for i in kept_indices]
-    else:
-        ordered = list(raw_blocks)
+    last_pos = {}
+    for i, b in enumerate(raw_blocks):
+        last_pos[(b.get("label"), b.get("path"))] = i
+    ordered = [raw_blocks[i] for i in sorted(last_pos.values())]
 
     seen, blocks = set(), []
     for b in ordered:
@@ -201,7 +212,10 @@ def check_answer(answer_text, zip_path, check_script, timeout=90, requirements=D
         apply_lines = []
 
         for i, b in enumerate(blocks, start=1):
+            b = dict(b, path=_into_repo(b["path"], repo))
             ok, line, edit = _check_block(b, repo, cache)
+            if ok and not _inside(edit[0], repo):
+                ok, line, edit = False, f"❌ {b['label']} · {b['path']} · resolves outside the temporary copy", None
             result["apply_report"].append(line)
             formatted = _format_apply_line(line, i)
             if not ok and not formatted.lstrip().startswith(("❌", "⚠")):

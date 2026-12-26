@@ -1,6 +1,6 @@
 import json, collections
 
-rows = [json.loads(l) for l in open("../eval_results.jsonl", encoding="utf-8")]
+rows = [json.loads(l) for l in open("../eval_results_261226_baseline.jsonl", encoding="utf-8")]
 by = collections.defaultdict(list)
 for r in rows:
     by[r["label"]].append(r)
