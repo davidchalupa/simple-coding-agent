@@ -16,8 +16,6 @@ from consultant.engine import run_consultant_turn
 from cli import parse_cli_arguments
 from model_registry import MODEL_REGISTRY
 
-MAX_ANSWERING_VIOLATIONS_PER_TURN = 3
-
 
 class ConsultantState:
     def __init__(self, parsed_args):

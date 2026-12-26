@@ -12,7 +12,7 @@ from consultant.guardrails.progress_governor import ProgressGovernor
 from common.context_hygiene_utils import get_tokens_used
 from consultant.guardrails.change_verifier import verify_answer_changes, change_problems
 
-LEGACY_ROUND_CAPS = False  # True = old MAX_NO_PROGRESS_ROUNDS / MAX_CONSECUTIVE_READING_TURNS caps
+
 ENABLE_CHANGE_REPAIR = True  # one corrective round when proposed Before/After blocks do not match the files
 
 MAX_ANSWERING_VIOLATIONS_PER_TURN = 3
@@ -20,11 +20,9 @@ MAX_CONSECUTIVE_READING_TURNS = 3  # Default consecutive reading turns
 READ_TARGETS_CACHE_SIZE = 5        # Max unique targets before forcing answer
 # This tends to mainly influence the behavior of the reasoner dealing with more complex tasks when exploring
 # during diagnostics - how many times it can read for diagnostics before the guardrail forces the answer.
-# MAX_NO_PROGRESS_ROUNDS = 3
 MAX_NO_PROGRESS_ROUNDS = 5
 MAX_PATH_RECOVERY_ATTEMPTS = 2
 READ_TOOLS = {"read_file", "read_symbol"}
-LOAD_TOOLS = ("read_file", "read_symbol")
 
 
 def _basename(req):
@@ -118,7 +116,7 @@ def _resolve_named_path(typed, root):
 def _record_load_round(reqs, succeeded, failed, ok_reqs, ok_labels, failed_reqs, attempted):
     """Books the load requests of one round: what was attempted, what loaded, what failed."""
     for r in reqs:
-        if r.get("name") not in LOAD_TOOLS:
+        if r.get("name") not in READ_TOOLS:
             continue
         attempted.append(str((r.get("args") or {}).get("filepath", "")))
         lbl = _format_target_label(r)
@@ -577,7 +575,7 @@ def run_consultant_turn(
                     _emit_message(f"\n🔎 [Consult] Not requested yet: {', '.join(remaining)}.", on_message)
                     continue
 
-                discovery_round = not any(r.get("name") in LOAD_TOOLS for r in tool_requests)
+                discovery_round = not any(r.get("name") in READ_TOOLS for r in tool_requests)
                 if (discovery_round and not pure_load_ok_reqs and not pure_load_nudged
                         and (pure_load_named or pure_load_searched)
                         and real_tool_calls_this_turn < state.max_tool_calls_per_turn):
@@ -650,23 +648,14 @@ def run_consultant_turn(
                                      False)  # set by tool_processor: same full read repeated
             governor_note = None
             force_reason = None
-            if LEGACY_ROUND_CAPS:
-                hit_reading_cap = (
-                        bool(read_targets_added_this_turn)
-                        and executed_new
-                        and state.consecutive_reading_turns >= MAX_CONSECUTIVE_READING_TURNS
-                )
-                hit_no_progress = state.no_progress_rounds >= MAX_NO_PROGRESS_ROUNDS
-                if hit_repeat_cap or hit_reading_cap or hit_no_progress:
-                    force_reason = "no new information is being retrieved"
-            else:
-                # this round's results are not in the history yet: add a rough size estimate (~3 chars per token)
-                tokens_used = get_tokens_used(state.messages, llm) + len(combined_results) // 3
-                gov_force, gov_reason, governor_note = governor.decide(tokens_used, context_window)
-                if hit_repeat_cap:
-                    force_reason = "the same content keeps being re-read"
-                elif gov_force:
-                    force_reason = gov_reason
+
+            # This round's results are not in the history yet: add a rough size estimate (~3 chars per token)
+            tokens_used = get_tokens_used(state.messages, llm) + len(combined_results) // 3
+            gov_force, gov_reason, governor_note = governor.decide(tokens_used, context_window)
+            if hit_repeat_cap:
+                force_reason = "the same content keeps being re-read"
+            elif gov_force:
+                force_reason = gov_reason
 
             if force_reason:
                 state.force_answering_mode = False
