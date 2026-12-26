@@ -12,111 +12,9 @@ from consultant.system_prompt_builder import build_consultant_system_prompt, bui
 from model_registry import MODEL_REGISTRY
 from common.model_switcher import ModelSwitcher
 from common.context_hygiene_utils import get_token_footer
+from consultant.gui.stats_dialog import StatsDialog
+from consultant.gui.about_dialog import AboutDialog
 
-
-class StatsDialog(QDialog):
-    def __init__(self, state, switcher, parent=None):
-        super().__init__(parent)
-        self.state = state
-        self.switcher = switcher
-
-        self.setWindowTitle("📊 Statistics & Context Hygiene")
-        self.setMinimumSize(500, 400)
-
-        layout = QVBoxLayout(self)
-
-        # Stats content area with scrollable text
-        self.stats_text = QTextEdit()
-        self.stats_text.setReadOnly(True)
-        self.stats_text.setMaximumHeight(300)
-        layout.addWidget(self.stats_text)
-
-        close_btn = QPushButton("Close")
-        close_btn.clicked.connect(self.accept)
-        layout.addWidget(close_btn)
-
-    def populate_stats(self):
-        from consultant.input_and_macro_handlers import compute_stats
-
-        stats = compute_stats(self.state, self.switcher)
-
-        text = f"""📊 [Stats & Context Hygiene]
-   Mode: {self.state.active_mode.upper()}
-   Messages: {len(self.state.messages)} turns
-   Context Used: ~{stats['total_tokens']:,} / {stats['context_window']:,} tokens ({stats['usage_pct']:.1f}%)
-   Headroom Left: ~{stats['headroom']:,} tokens
-
-📦 [Context Breakdown]
-   • Loaded Code / Tool Results : ~{stats['tool_tokens']:,} tokens ({stats['tool_tokens'] / max(1, stats['total_tokens']) * 100:.1f}%)
-   • Conversation History       : ~{stats['chat_tokens']:,} tokens ({stats['chat_tokens'] / max(1, stats['total_tokens']) * 100:.1f}%)
-   • System Instructions        : ~{stats['system_tokens']:,} tokens ({stats['system_tokens'] / max(1, stats['total_tokens']) * 100:.1f}%)"""
-
-        if stats['disk_cache_files']:
-            text += f"\n\n💾 [KV Cache Persistence]"
-            latest_cache = sorted(stats['disk_cache_files'], reverse=True)[0]
-            text += f"\n   • Active Disk Cache : {latest_cache[0]} ({latest_cache[1]:.2f} MB)"
-            text += f"\n   • Total Cache Space : {stats['total_disk_size_mb']:.2f} MB"
-
-        self.stats_text.setText(text)
-
-
-def get_version():
-    try:
-        from pathlib import Path
-
-        script_dir = Path(__file__).resolve().parent
-        repo_root = script_dir.parent.parent
-
-        version_file_path = repo_root / "VERSION"
-        if version_file_path.exists():
-            with open(version_file_path, 'r') as f:
-                return f.read().strip()
-        else:
-            return "unknown"
-    except Exception:
-        return "unknown"
-
-
-class AboutDialog(QDialog):
-    def __init__(self, parent=None):
-        super().__init__(parent)
-        self.setWindowTitle("About Coding Consultant")
-        self.setMinimumSize(400, 250)
-
-        layout = QVBoxLayout(self)
-
-        # Logo/Icon area (optional - can use QLabel with pixmap or just text)
-        logo_label = QLabel()
-        logo_label.setText(f"""
-🤖
-Coding Consultant
-Version {get_version()}
-        """)
-        logo_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        logo_label.setStyleSheet("font-size: 24px; font-weight: bold; padding: 10px; color: #606040;")
-        layout.addWidget(logo_label)
-
-        # Description text
-        desc_text = QLabel("""
-            <b>Features:</b><br/>
-            • Read-only code analysis and support for code modifications<br/>
-            • Multi-model support (Code & Think modes)<br/>
-            • Workflow preparation and replay<br/><br/>
-        David Chalupa, 2026
-        """)
-        desc_text.setWordWrap(True)
-        desc_text.setStyleSheet("font-size: 12px; color: #858585; padding: 0 10px;")
-        layout.addWidget(desc_text)
-
-        # Close button
-        close_btn = QPushButton("Close")
-        close_btn.clicked.connect(self.accept)
-        layout.addWidget(close_btn, alignment=Qt.AlignmentFlag.AlignCenter)
-
-    def show_about_dialog(self):
-        """Opens the About dialog."""
-        dialog = AboutDialog(self)
-        dialog.exec()
 
 class ConsultantMainWindow(QMainWindow):
     def __init__(self, state):
@@ -526,16 +424,22 @@ class ConsultantMainWindow(QMainWindow):
             QApplication.restoreOverrideCursor()
         super().leaveEvent(event)
 
-
-    # BASE_DIR is the directory containing main_window.py
     def load_chat_html(self):
         from pathlib import Path
-        BASE_DIR = Path(__file__).resolve().parent  # __file__ comes from main_window.py
+        base_dir = Path(__file__).resolve().parent
 
-        with open(BASE_DIR / "chat_template.html", 'r', encoding='utf-8') as f:
-            html_content = f.read()
+        html_content = (base_dir / "chat_template.html").read_text(encoding="utf-8")
+        js_content = (base_dir / "chat_js.js").read_text(encoding="utf-8")
 
-        self.web_view.setHtml(html_content, QUrl("http://localhost"))
+        # Prevent premature </script> termination if ever present
+        safe_js = js_content.replace("</script>", "<\\/script>")
+        # Inline chat_js.js because setHtml uses http://localhost as baseUrl, so relative script requests fail.
+        html_content = html_content.replace(
+            '<script src="chat_js.js"></script>',
+            f"<script>\n{safe_js}\n</script>",
+        )
+
+        self.web_view.setHtml(html_content, QUrl("http://localhost/"))
 
     # === Approval Banner Handlers ===
     def show_approval_panel(self, tool_name, display_args):
