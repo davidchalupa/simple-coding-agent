@@ -98,8 +98,8 @@ def assert_all_files_loaded(paths):
     return validator
 
 
-SELF_FILES = ["coding_consultant.py", "consultant/engine.py", "consultant/import_map.py",
-              "consultant/question_retrieval.py"]
+SELF_FILES = ["coding_consultant.py", "consultant/engine.py", "consultant/tools/import_map.py",
+              "consultant/tools/question_retrieval.py"]
 DUNGEON_FILES = ["dungeon.py", "ui/common.py", "ui/hud.py", "engine/textures.py"]
 
 MULTI_PHRASINGS = [
