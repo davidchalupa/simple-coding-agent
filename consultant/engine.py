@@ -496,7 +496,7 @@ def run_consultant_turn(
 
             if ConsultingConfig.enable_change_repair and not state.repair_retried:
                 try:
-                    problems = change_problems(response_content, state.session_cwd)
+                    problems = change_problems(response_content, state.session_cwd, require_blocks=is_reasoner)
                 except Exception:
                     problems = []
                 if problems:

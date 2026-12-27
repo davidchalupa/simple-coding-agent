@@ -408,6 +408,8 @@ def assert_localized_ui_common_and_fix(output: str) -> None:
         "retrieved": bool(re.search(r"Auto-retrieved candidates[^\n]*ui/common\.py", output)),
         "retrieved_labels": re.findall(r"Auto-retrieved candidates for your question: ([^\n]*)", output),
         "repair_rounds": output.count("asking the model to correct"),
+        "semantic_flags": len(re.findall(r"new undefined name|call changed", output)),
+        "missing_block_repairs": output.count("No Change / Before / After blocks were found"),
         "fixes": legacy_fixes,
         "diagnosis": names_double_conversion(final),
         "diagnosis_anywhere": names_double_conversion(output),

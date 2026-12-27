@@ -1,8 +1,10 @@
 """Parses Before/After change blocks in a consultant answer and checks them against the files on disk.
 Read-only: nothing is written to the repository."""
 import ast
+import builtins
 import os
 import re
+import symtable
 
 from common.tool_definitions import IGNORE_DIRS, _closest_match_hint
 
@@ -252,15 +254,21 @@ def verify_answer_changes(answer_text, cwd):
         line = _parse_check(path_abs, cache[path_abs], edits, cwd, skipped)
         if line:
             lines.append(line)
+    changed_py = {p: _apply_edits(cache[p], e) for p, e in per_file.items() if p.endswith(".py")}
+    lines.extend(_semantic_lines(changed_py, cache, cwd))
     return "🔎 [Consult] Change check (read-only, nothing was written to your files):\n" + \
         "\n".join("  " + l for l in lines)
 
 
-def change_problems(answer_text, cwd):
+def change_problems(answer_text, cwd, require_blocks=False):
     """Returns one string per problem found by verify_answer_changes (❌ / ⚠ lines with their closest-match hint
-    lines). Empty list when there are no change blocks or every block verified."""
+    lines). Empty list when there are no change blocks or every block verified. With require_blocks, an answer
+    that presents a fix without parseable Before/After blocks is reported as a problem."""
     report = verify_answer_changes(answer_text, cwd)
     if not report:
+        if require_blocks and lacks_change_blocks(answer_text):
+            return ["❌ No Change / Before / After blocks were found. A fix shown only as prose or as a loose code "
+                    "snippet cannot be checked or applied."]
         return []
     problems, current = [], None
     for line in report.split("\n")[1:]:
@@ -273,3 +281,144 @@ def change_problems(answer_text, cwd):
             if current is not None:
                 problems.append(current)
     return ["\n".join(p) for p in problems]
+
+_FIX_CUE = re.compile(r"(?im)^\W*(?:#+\s*)?(?:minimal\s+)?fix\b|\bchange\s+\d+\s*:")
+
+
+def lacks_change_blocks(answer_text):
+    """True if the answer presents a fix (heading or 'Change N:') with a code fence, but no parseable Before/After blocks."""
+    text = _THINK.sub("", answer_text or "")
+    if parse_change_blocks(text):
+        return False
+    return bool(_FIX_CUE.search(text)) and T in text
+
+
+def _apply_edits(text, edits):
+    new = text
+    for idx, length, after in sorted(edits, key=lambda e: e[0], reverse=True):
+        new = new[:idx] + after + new[idx + length:]
+    return new
+
+
+def _undefined_names(source):
+    """Names read somewhere but defined nowhere (module level, enclosing scopes, builtins). None when undecidable."""
+    try:
+        tree = ast.parse(source)
+        top = symtable.symtable(source, "<check>", "exec")
+    except Exception:
+        return None
+    if any(isinstance(n, ast.ImportFrom) and any(a.name == "*" for a in n.names) for n in ast.walk(tree)):
+        return None
+    tables = []
+
+    def collect(t):
+        tables.append(t)
+        for c in t.get_children():
+            collect(c)
+
+    collect(top)
+    defined = {s.get_name() for s in top.get_symbols() if s.is_assigned() or s.is_imported() or s.is_namespace()}
+    for t in tables:
+        for s in t.get_symbols():
+            if s.is_declared_global() and s.is_assigned():
+                defined.add(s.get_name())
+    known = defined | set(dir(builtins)) | {"__file__", "__name__", "__doc__", "__spec__", "__package__",
+                                            "__builtins__", "__class__"}
+    missing = set()
+    for t in tables:
+        for s in t.get_symbols():
+            name = s.get_name()
+            if name in known or not s.is_referenced():
+                continue
+            if t.get_type() == "module" or s.is_global():
+                missing.add(name)
+    return missing
+
+
+def _call_signatures(tree):
+    sigs = set()
+    for n in ast.walk(tree):
+        if isinstance(n, ast.Call) and isinstance(n.func, ast.Name):
+            if any(isinstance(a, ast.Starred) for a in n.args) or any(k.arg is None for k in n.keywords):
+                continue
+            sigs.add((n.func.id, len(n.args), tuple(sorted(k.arg for k in n.keywords))))
+    return sigs
+
+
+def _function_defs(cwd, replaced, limit=400):
+    """{name: [(relpath, FunctionDef)]} for top-level functions of the repo; `replaced` ({abs path: new source})
+    overrides the files this answer changes, so a call is judged against the signature AFTER the change."""
+    defs, count = {}, 0
+    replaced_norm = {os.path.normcase(os.path.abspath(p)): src for p, src in replaced.items()}
+    for root, dirs, files in os.walk(cwd):
+        dirs[:] = [d for d in dirs if d not in IGNORE_DIRS and not d.startswith(".")]
+        for f in files:
+            if not f.endswith(".py"):
+                continue
+            count += 1
+            if count > limit:
+                return defs
+            p = os.path.join(root, f)
+            try:
+                src = replaced_norm.get(os.path.normcase(os.path.abspath(p)))
+                if src is None:
+                    if os.path.getsize(p) > 500_000:
+                        continue
+                    with open(p, "r", encoding="utf-8") as fh:
+                        src = fh.read()
+                tree = ast.parse(src)
+            except Exception:
+                continue
+            for n in tree.body:
+                if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                    defs.setdefault(n.name, []).append((_rel(p, cwd), n))
+    return defs
+
+
+def _arity_problems(name, npos, kws, fn, where):
+    a = fn.args
+    pos = [x.arg for x in a.posonlyargs + a.args]
+    kwonly = [x.arg for x in a.kwonlyargs]
+    problems = []
+    if npos > len(pos) and not a.vararg:
+        problems.append(f"passes {npos} positional argument(s), but `{name}` ({where}) accepts at most {len(pos)}")
+    for k in kws:
+        if k not in pos + kwonly and not a.kwarg:
+            problems.append(f"passes unknown keyword `{k}` to `{name}` ({where})")
+    required_pos = pos[:len(pos) - len(a.defaults)]
+    required_kw = [x.arg for x, d in zip(a.kwonlyargs, a.kw_defaults) if d is None]
+    provided = set(pos[:npos]) | set(kws)
+    missing = [n for n in required_pos if n not in provided] + [k for k in required_kw if k not in kws]
+    if missing:
+        problems.append(f"does not pass required argument(s) {', '.join(missing)} of `{name}` ({where})")
+    return problems
+
+
+def _semantic_lines(new_texts, old_texts, cwd, max_lines=4):
+    """Checks that a parseable change does not introduce undefined names or calls that do not fit the callee's
+    signature (judged after the change). Differential: only what the change newly introduces is reported."""
+    out = []
+    parsed = {}
+    for path, new in new_texts.items():
+        try:
+            parsed[path] = (ast.parse(old_texts[path]), ast.parse(new))
+        except Exception:
+            continue  # a file that does not parse is reported by the parse check
+    for path, new in new_texts.items():
+        if path not in parsed:
+            continue
+        before, after = _undefined_names(old_texts[path]), _undefined_names(new)
+        if before is not None and after is not None and after - before:
+            out.append(f"❌ {_rel(path, cwd)} · new undefined name(s) after the change: "
+                       f"{', '.join(sorted(after - before)[:6])}")
+    if parsed:
+        defs = _function_defs(cwd, {p: new_texts[p] for p in parsed})
+        for path, (old_tree, new_tree) in parsed.items():
+            for name, npos, kws in sorted(_call_signatures(new_tree) - _call_signatures(old_tree)):
+                found = defs.get(name, [])
+                if len(found) != 1:
+                    continue
+                where_file, fn = found[0]
+                for problem in _arity_problems(name, npos, kws, fn, f"{where_file}:{fn.lineno}"):
+                    out.append(f"❌ {_rel(path, cwd)} · call changed: `{name}(...)` {problem}")
+    return out[:max_lines]
