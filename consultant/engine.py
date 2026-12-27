@@ -2,32 +2,30 @@ import os
 import json
 import time
 import re
-from common.guardrail_tools import check_context_guardrail, is_pure_load_request
+from common.guardrails.tools import check_context_guardrail
+from common.guardrails.detectors import is_pure_load_request
 from common.output_handler import stream_agent_response
 from consultant.tool_parser import extract_tool_requests
 from consultant.tool_processor import process_tool_requests
 from consultant.guardrails.tools import sanitize_response
-from consultant.question_retrieval import retrieve_for_question, ENABLE_QUESTION_RETRIEVAL
+from consultant.question_retrieval import retrieve_for_question
 from consultant.guardrails.progress_governor import ProgressGovernor
 from common.context_hygiene_utils import get_tokens_used
 from consultant.guardrails.change_verifier import verify_answer_changes, change_problems
 
 
-ENABLE_CHANGE_REPAIR = True  # one corrective round when proposed Before/After blocks do not match the files
-
-MAX_ANSWERING_VIOLATIONS_PER_TURN = 3
-MAX_CONSECUTIVE_READING_TURNS = 3  # Default consecutive reading turns
-READ_TARGETS_CACHE_SIZE = 5        # Max unique targets before forcing answer
-# This tends to mainly influence the behavior of the reasoner dealing with more complex tasks when exploring
-# during diagnostics - how many times it can read for diagnostics before the guardrail forces the answer.
-MAX_NO_PROGRESS_ROUNDS = 5
-MAX_PATH_RECOVERY_ATTEMPTS = 2
-READ_TOOLS = {"read_file", "read_symbol"}
+class ConsultingConfig:
+    """Common configuration object for the consultant's engine and its settings."""
+    enable_change_repair: bool = True           # Enable one corrective round when before / after blocks don't match files
+    # Enable question-driven retrieval that tries to match the words in the prompt against symbol names, docstrings, etc.
+    enable_question_retrieval: bool = True
+    max_answering_violations_per_turn: int = 3  # Max tool call violations before forcing plain-text answer
+    read_targets_cache_size: int = 5            # Max unique targets cached before forcing completion
+    max_path_recovery_attempts: int = 2         # Retry attempts for failed file path resolution
 
 
-def _basename(req):
-    path = str((req.get("args") or {}).get("filepath", "")).replace("\\", "/")
-    return os.path.basename(path).lower()
+# Allowed read-only tools
+READ_TOOLS = frozenset({"read_file", "read_symbol"})
 
 
 _FILE_NAME = re.compile(
@@ -35,23 +33,9 @@ _FILE_NAME = re.compile(
 )
 
 
-_POLITE_PREFIX = re.compile(
-    r"^\s*(?:(?:hey|hi|hello|ok|okay|so)\b[,!.\s]*)?(?:please\b[,\s]*)?"
-    r"(?:(?:can|could|would|will)\s+you(?:\s+please)?|i(?:'d|\s+would)\s+like\s+you\s+to"
-    r"|i\s+(?:need|want)\s+you\s+to|would\s+you\s+mind)\s+",
-    re.I,
-)
-
-
-def _normalize_request(text):
-    """'Can you load X into context for me?' -> 'Load X into context' (politeness wrappers removed)."""
-    t = _POLITE_PREFIX.sub("", text or "").strip()
-    t = re.sub(r"(?:\s*,?\s*please)?(?:\s+for\s+me)?\s*[?.!]*\s*$", "", t, flags=re.I)
-    return t[:1].upper() + t[1:] if t else t
-
-
-def _is_pure_load(text):
-    return bool(is_pure_load_request(text) or is_pure_load_request(_normalize_request(text)))
+def _basename(req):
+    path = str((req.get("args") or {}).get("filepath", "")).replace("\\", "/")
+    return os.path.basename(path).lower()
 
 
 def _named_files(text):
@@ -116,7 +100,7 @@ def _resolve_named_path(typed, root):
 def _record_load_round(reqs, succeeded, failed, ok_reqs, ok_labels, failed_reqs, attempted):
     """Books the load requests of one round: what was attempted, what loaded, what failed."""
     for r in reqs:
-        if r.get("name") not in READ_TOOLS:
+        if r.get("name") not in ConsultingConfig.READ_TOOLS:
             continue
         attempted.append(str((r.get("args") or {}).get("filepath", "")))
         lbl = _format_target_label(r)
@@ -158,7 +142,7 @@ def _partition_load_results(tool_requests, combined_results):
     succeeded = []
     failed = []
 
-    read_reqs = [r for r in tool_requests if r.get("name") in READ_TOOLS]
+    read_reqs = [r for r in tool_requests if r.get("name") in ConsultingConfig.READ_TOOLS]
     if not read_reqs:
         return succeeded, failed
 
@@ -214,7 +198,7 @@ def _extract_failed_basenames(tool_requests, failed_labels):
     failed_set = set(failed_labels)
     basenames = []
     for req in tool_requests:
-        if req.get("name") not in READ_TOOLS:
+        if req.get("name") not in ConsultingConfig.READ_TOOLS:
             continue
         label = _format_target_label(req)
         filepath = (req.get("args") or {}).get("filepath") or ""
@@ -233,10 +217,10 @@ def _build_path_recovery_hint(state, tool_requests, failed_loads):
     hint_files = ", ".join(f"`{b}`" for b in basenames) if basenames else "the target file"
     failed_list = ", ".join(sorted(state.failed_targets))
 
-    if state.path_recovery_attempts < MAX_PATH_RECOVERY_ATTEMPTS:
+    if state.path_recovery_attempts < ConsultingConfig.max_path_recovery_attempts:
         state.path_recovery_attempts += 1
         hint = (
-            f"\n\n[Path Recovery {state.path_recovery_attempts}/{MAX_PATH_RECOVERY_ATTEMPTS}]: "
+            f"\n\n[Path Recovery {state.path_recovery_attempts}/{ConsultingConfig.max_path_recovery_attempts}]: "
             f"Do NOT retry already-failed paths ({failed_list}). "
             f"Use `search_codebase` or `list_tree` to find the real location of {hint_files}, "
             f"then call `read_file` on the confirmed path."
@@ -245,7 +229,7 @@ def _build_path_recovery_hint(state, tool_requests, failed_loads):
 
     hint = (
         f"\n\n[Path Recovery Exhausted]: Could not resolve {', '.join(failed_loads)} "
-        f"after {MAX_PATH_RECOVERY_ATTEMPTS} recovery attempts. Report it as missing/unresolved."
+        f"after {ConsultingConfig.max_path_recovery_attempts} recovery attempts. Report it as missing/unresolved."
     )
     return hint, False
 
@@ -319,7 +303,8 @@ def run_consultant_turn(
     stop_event=None
 ):
     """Unified execution loop containing all guardrails, violations tracking, and tool caps."""
-    pure_load = _is_pure_load(user_input)
+    pure_load = is_pure_load_request(user_input)
+
     msg_content = user_input
     if pure_load:
         msg_content += (
@@ -327,7 +312,7 @@ def run_consultant_turn(
             "separate <tool_call> for EACH file or target in this single response.]"
         )
 
-    if is_reasoner and not pure_load and ENABLE_QUESTION_RETRIEVAL:
+    if is_reasoner and not pure_load and ConsultingConfig.enable_question_retrieval:
         try:
             retrieved_block, retrieved_labels = retrieve_for_question(user_input, state)
         except Exception as e:
@@ -338,7 +323,6 @@ def run_consultant_turn(
             _emit_message("\n🔎 [Consult] Auto-retrieved candidates for your question: "
                           + ", ".join(retrieved_labels), on_message)
 
-    pure_load_named = _named_files(user_input) if pure_load else []
     pure_load_named_paths = _named_paths(user_input) if pure_load else []
     pure_load_attempted, pure_load_last_remaining = [], None
 
@@ -417,11 +401,11 @@ def run_consultant_turn(
                 state.answering_violations += 1
                 _emit_message(
                     f"\n🛑 [Consult Guardrail] Model attempted tool call(s) in Answering Mode "
-                    f"(violation {state.answering_violations}/{MAX_ANSWERING_VIOLATIONS_PER_TURN}). Blocked.",
+                    f"(violation {state.answering_violations}/{ConsultingConfig.max_answering_violations_per_turn}). Blocked.",
                     on_message,
                 )
 
-                if state.answering_violations >= MAX_ANSWERING_VIOLATIONS_PER_TURN:
+                if state.answering_violations >= ConsultingConfig.max_answering_violations_per_turn:
                     reminder = state.last_directive or (
                         "Using only the context already retrieved above, answer the original "
                         "question directly."
@@ -510,7 +494,7 @@ def run_consultant_turn(
 
             _report_changes(response_content, state, on_message)
 
-            if ENABLE_CHANGE_REPAIR and not state.repair_retried:
+            if ConsultingConfig.enable_change_repair and not state.repair_retried:
                 try:
                     problems = change_problems(response_content, state.session_cwd)
                 except Exception:
@@ -535,7 +519,7 @@ def run_consultant_turn(
         executed_new = real_tool_calls_this_turn > calls_before
 
         succeeded_loads, failed_loads = _partition_load_results(tool_requests, combined_results)
-        has_read_calls = any(r.get("name") in READ_TOOLS for r in tool_requests)
+        has_read_calls = any(r.get("name") in ConsultingConfig.READ_TOOLS for r in tool_requests)
         had_successful_read = bool(succeeded_loads) or (has_read_calls and not failed_loads and executed_new)
 
         if executed_new and (had_successful_read or not has_read_calls):
@@ -575,7 +559,7 @@ def run_consultant_turn(
                     _emit_message(f"\n🔎 [Consult] Not requested yet: {', '.join(remaining)}.", on_message)
                     continue
 
-                discovery_round = not any(r.get("name") in READ_TOOLS for r in tool_requests)
+                discovery_round = not any(r.get("name") in ConsultingConfig.READ_TOOLS for r in tool_requests)
                 if (discovery_round and not pure_load_ok_reqs and not pure_load_nudged
                         and (pure_load_named or pure_load_searched)
                         and real_tool_calls_this_turn < state.max_tool_calls_per_turn):
@@ -591,7 +575,7 @@ def run_consultant_turn(
                 if failed_loads and can_retry_path and real_tool_calls_this_turn < state.max_tool_calls_per_turn:
                     _emit_message(
                         f"\n🔎 [Consult] Path miss on {', '.join(failed_loads)}; retrying discovery/load "
-                        f"({state.path_recovery_attempts}/{MAX_PATH_RECOVERY_ATTEMPTS}).",
+                        f"({state.path_recovery_attempts}/{ConsultingConfig.max_path_recovery_attempts}).",
                         on_message,
                     )
                     continue

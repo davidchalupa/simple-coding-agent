@@ -7,7 +7,7 @@ from typing import Optional
 
 from common.input_handler import get_user_prompt
 from common.execute_tool import execute_tool
-from common.guardrail_tools import check_context_guardrail
+from common.guardrails.tools import check_context_guardrail
 from common.output_handler import stream_agent_response
 from common.context_hygiene_utils import render_token_footer, prune_stale_reads
 from common.display_tools import format_tool_args_for_display

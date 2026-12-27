@@ -5,7 +5,13 @@ from common.tool_definitions import call_digest
 from consultant.import_map import local_import_map
 
 
-ENABLE_IMPORT_MAP = True  # appends a "where are the imported names defined" block to full reads of .py files
+class ToolProcessingConfig:
+    """Common configuration object for the consultant's engine and its settings."""
+    # Enables appending a "where are the imported names defined" block to full reads of .py files
+    ENABLE_IMPORT_MAP: bool = True
+    MAX_REPEAT_CACHE_HITS: int = 2
+    ENABLE_CALL_DIGEST = False          # Experimental: appends call sites to full .py reads in think mode
+
 
 # Must match the tool names actually defined in build_consultant_system_prompt().
 # Anything outside this set is a hallucinated tool (e.g. "load_file") and gets
@@ -14,8 +20,6 @@ KNOWN_TOOLS = frozenset({
     "list_tree", "search_codebase", "read_file", "read_symbol",
     "find_usages", "show_calls", "run_cmd",
 })
-MAX_REPEAT_CACHE_HITS = 2
-ENABLE_CALL_DIGEST = False  # experimental: appends call sites to full .py reads in think mode
 
 
 def _file_mtime_ns(filepath: str):
@@ -109,7 +113,7 @@ def process_tool_requests(state, response_content, tool_requests, real_tool_call
                 state.repeat_cache_hits[cache_key] = hits
 
                 # Stop unchanged repeat-read loops and transition to answering mode
-                if hits > MAX_REPEAT_CACHE_HITS:
+                if hits > ToolProcessingConfig.MAX_REPEAT_CACHE_HITS:
                     state.force_answering_mode = True
                     combined_results += (
                         f"System Notice: `{filepath}` was already loaded above and has not changed. "
@@ -153,7 +157,7 @@ def process_tool_requests(state, response_content, tool_requests, real_tool_call
 
             tool_result, tool_reinforcement, _ = execute_tool(tool_name, tool_args, is_split_mode=False)
 
-            if (ENABLE_IMPORT_MAP and tool_name == "read_file"
+            if (ToolProcessingConfig.ENABLE_IMPORT_MAP and tool_name == "read_file"
                     and str(tool_args.get("max_lines")) == "-1"
                     and str(tool_args.get("filepath", "")).endswith(".py")
                     and not str(tool_result).startswith("Error")
@@ -162,7 +166,7 @@ def process_tool_requests(state, response_content, tool_requests, real_tool_call
                 if import_block:
                     tool_result = f"{tool_result}\n\n{import_block}"
 
-            if ENABLE_CALL_DIGEST and (tool_name == "read_file" and state.active_mode == "think"
+            if ToolProcessingConfig.ENABLE_CALL_DIGEST and (tool_name == "read_file" and state.active_mode == "think"
                     and str(tool_args.get("max_lines")) == "-1"
                     and str(tool_args.get("filepath", "")).endswith(".py")
                     and not tool_result.startswith("Error")):

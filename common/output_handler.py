@@ -1,7 +1,7 @@
 import re
 import hashlib
 
-from common.guardrail_tools import _detect_repetition, _extract_completed_payloads
+from common.guardrails.tools import _detect_repetition, _extract_completed_payloads
 from common.context_hygiene_utils import get_tokens_used
 
 # Catches a single character (digit, letter, punctuation — anything) repeated

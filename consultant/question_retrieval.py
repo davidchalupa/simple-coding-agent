@@ -8,7 +8,7 @@ import re
 
 from common.tool_definitions import IGNORE_DIRS
 
-ENABLE_QUESTION_RETRIEVAL = True
+
 MAX_SYMBOLS = 3
 MAX_LINES_PER_SYMBOL = 60
 MAX_BLOCK_CHARS = 7000

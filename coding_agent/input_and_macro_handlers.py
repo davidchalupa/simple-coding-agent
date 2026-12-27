@@ -3,7 +3,7 @@ import os
 import shutil
 
 from common.tool_definitions import read_file
-from common.guardrail_tools import is_pure_load_request, is_pure_load_or_inspect_request
+from common.guardrails.detectors import is_pure_load_request, is_pure_load_or_inspect_request
 
 from coding_agent.readme_tools.readme_helper import get_repo_structure, gather_readme_context
 from coding_agent.requirements_tools import generate_requirements_native
