@@ -1,5 +1,5 @@
 from types import SimpleNamespace
-from consultant.question_retrieval import retrieve_for_question
+from consultant.tools.question_retrieval import retrieve_for_question
 
 QUESTION = "clicking on the party member avatar does not work after I switch to fullscreen mode, why?"
 

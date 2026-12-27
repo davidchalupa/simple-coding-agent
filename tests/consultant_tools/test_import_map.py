@@ -1,4 +1,4 @@
-from consultant.import_map import local_import_map
+from consultant.tools.import_map import local_import_map
 
 
 def test_import_map_resolves_local_imports(tmp_path):

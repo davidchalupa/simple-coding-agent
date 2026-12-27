@@ -8,7 +8,7 @@ from common.output_handler import stream_agent_response
 from consultant.tool_parser import extract_tool_requests
 from consultant.tool_processor import process_tool_requests
 from consultant.guardrails.tools import sanitize_response
-from consultant.question_retrieval import retrieve_for_question
+from consultant.tools.question_retrieval import retrieve_for_question
 from consultant.guardrails.progress_governor import ProgressGovernor
 from common.context_hygiene_utils import get_tokens_used
 from consultant.guardrails.change_verifier import verify_answer_changes, change_problems
@@ -100,7 +100,7 @@ def _resolve_named_path(typed, root):
 def _record_load_round(reqs, succeeded, failed, ok_reqs, ok_labels, failed_reqs, attempted):
     """Books the load requests of one round: what was attempted, what loaded, what failed."""
     for r in reqs:
-        if r.get("name") not in ConsultingConfig.READ_TOOLS:
+        if r.get("name") not in READ_TOOLS:
             continue
         attempted.append(str((r.get("args") or {}).get("filepath", "")))
         lbl = _format_target_label(r)
@@ -142,7 +142,7 @@ def _partition_load_results(tool_requests, combined_results):
     succeeded = []
     failed = []
 
-    read_reqs = [r for r in tool_requests if r.get("name") in ConsultingConfig.READ_TOOLS]
+    read_reqs = [r for r in tool_requests if r.get("name") in READ_TOOLS]
     if not read_reqs:
         return succeeded, failed
 
@@ -198,7 +198,7 @@ def _extract_failed_basenames(tool_requests, failed_labels):
     failed_set = set(failed_labels)
     basenames = []
     for req in tool_requests:
-        if req.get("name") not in ConsultingConfig.READ_TOOLS:
+        if req.get("name") not in READ_TOOLS:
             continue
         label = _format_target_label(req)
         filepath = (req.get("args") or {}).get("filepath") or ""
@@ -519,7 +519,7 @@ def run_consultant_turn(
         executed_new = real_tool_calls_this_turn > calls_before
 
         succeeded_loads, failed_loads = _partition_load_results(tool_requests, combined_results)
-        has_read_calls = any(r.get("name") in ConsultingConfig.READ_TOOLS for r in tool_requests)
+        has_read_calls = any(r.get("name") in READ_TOOLS for r in tool_requests)
         had_successful_read = bool(succeeded_loads) or (has_read_calls and not failed_loads and executed_new)
 
         if executed_new and (had_successful_read or not has_read_calls):
@@ -559,7 +559,7 @@ def run_consultant_turn(
                     _emit_message(f"\n🔎 [Consult] Not requested yet: {', '.join(remaining)}.", on_message)
                     continue
 
-                discovery_round = not any(r.get("name") in ConsultingConfig.READ_TOOLS for r in tool_requests)
+                discovery_round = not any(r.get("name") in READ_TOOLS for r in tool_requests)
                 if (discovery_round and not pure_load_ok_reqs and not pure_load_nudged
                         and (pure_load_named or pure_load_searched)
                         and real_tool_calls_this_turn < state.max_tool_calls_per_turn):

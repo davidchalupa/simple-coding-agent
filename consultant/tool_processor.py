@@ -2,7 +2,7 @@ import os
 from common.execute_tool import execute_tool
 from common.display_tools import format_tool_args_for_display
 from common.tool_definitions import call_digest
-from consultant.import_map import local_import_map
+from consultant.tools.import_map import local_import_map
 
 
 class ToolProcessingConfig:
