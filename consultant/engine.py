@@ -28,6 +28,7 @@ class ConsultingConfig:
 READ_TOOLS = frozenset({"read_file", "read_symbol"})
 
 
+FIX_REQUEST = re.compile(r"\b(fix|solution|solve|patch)\b", re.I)
 _FILE_NAME = re.compile(
     r"(?<![\w./\\-])((?:[\w.\-]+[/\\])*[\w\-]+(?:\.[\w\-]+)*\.[A-Za-z][A-Za-z0-9]{0,5})(?![\w])"
 )
@@ -497,7 +498,8 @@ def run_consultant_turn(
 
             if ConsultingConfig.enable_change_repair and not state.repair_retried:
                 try:
-                    problems = change_problems(response_content, state.session_cwd, require_blocks=is_reasoner)
+                    problems = change_problems(response_content, state.session_cwd, require_blocks=is_reasoner,
+                                               fix_requested=bool(FIX_REQUEST.search(user_input)))
                 except Exception:
                     problems = []
                 if problems:

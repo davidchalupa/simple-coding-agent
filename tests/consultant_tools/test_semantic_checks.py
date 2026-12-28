@@ -91,3 +91,11 @@ def test_inline_backticks_in_prose_are_left_alone():
     text = ("Use `get_size()` instead.\n\nChange 1: a.py\nReason: x\nBefore:\n" + T + "\nx = 1\n" + T +
             "\nAfter:\n" + T + "\nx = 2\n" + T + "\n")
     assert _blocks(text) == [("a.py", "x = 1", "x = 2")]
+
+
+def test_fix_request_without_blocks_is_a_problem(tmp_path):
+    repo = _repo(tmp_path)
+    prose = "The cause is the function ignoring its surface parameter, so it should use it. " * 6
+    assert change_problems(prose, repo, require_blocks=True) == []
+    assert len(change_problems(prose, repo, require_blocks=True, fix_requested=True)) == 1
+    assert change_problems("Short answer.", repo, require_blocks=True, fix_requested=True) == []

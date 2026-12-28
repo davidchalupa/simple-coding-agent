@@ -295,13 +295,13 @@ def verify_answer_changes(answer_text, cwd):
         "\n".join("  " + l for l in lines)
 
 
-def change_problems(answer_text, cwd, require_blocks=False):
+def change_problems(answer_text, cwd, require_blocks=False, fix_requested=False):
     """Returns one string per problem found by verify_answer_changes (❌ / ⚠ lines with their closest-match hint
     lines). Empty list when there are no change blocks or every block verified. With require_blocks, an answer
     that presents a fix without parseable Before/After blocks is reported as a problem."""
     report = verify_answer_changes(answer_text, cwd)
     if not report:
-        if require_blocks and lacks_change_blocks(answer_text):
+        if require_blocks and lacks_change_blocks(answer_text, fix_requested):
             return ["❌ No Change / Before / After blocks were found. A fix shown only as prose or as a loose code "
                     "snippet cannot be checked or applied."]
         return []
@@ -320,11 +320,15 @@ def change_problems(answer_text, cwd, require_blocks=False):
 _FIX_CUE = re.compile(r"(?im)^\W*(?:#+\s*)?(?:minimal\s+)?fix\b|\bchange\s+\d+\s*:")
 
 
-def lacks_change_blocks(answer_text):
-    """True if the answer presents a fix (heading or 'Change N:') with a code fence, but no parseable Before/After blocks."""
+def lacks_change_blocks(answer_text, fix_requested=False):
+    """True if the answer presents a fix (heading or 'Change N:') with a code fence, but no parseable
+    Before/After blocks. With fix_requested (the user asked for a fix), any substantial answer without
+    blocks counts."""
     text = _THINK.sub("", answer_text or "")
     if parse_change_blocks(text):
         return False
+    if fix_requested and len(text.strip()) > 300 and "<tool_call>" not in text:
+        return True
     return bool(_FIX_CUE.search(text)) and T in text
 
 
