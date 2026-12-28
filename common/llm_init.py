@@ -133,6 +133,7 @@ class LLMInitializer:
         max_ctx = self.active_config["max_context"]
 
         base_gpu_contexts = [
+            81920,
             65536,
             49152,
             32768,

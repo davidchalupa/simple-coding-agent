@@ -24,7 +24,7 @@ MODEL_REGISTRY = {
         "filename": "Qwen3.5-9B-Q5_K_M.gguf",
         "display_name": "Qwen 3.5 9B (Q5_K_M)",
         "chat_format": "chatml",
-        "max_context": 65536,
+        "max_context": 81920,
         "gpu_layers": -1  # -1 attempts to offload entirely to GPU
     },
     "qwen3.5-9b-fast": {
