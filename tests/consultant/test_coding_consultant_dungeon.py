@@ -307,6 +307,14 @@ _CHANGE_LINE = re.compile(r"(?:✅|❌|⚠)\ufe0f? Change \d+")
 _CHANGE_FAILED = re.compile(r"(?:❌|⚠)\ufe0f? Change \d+")
 
 
+def pre_repair_verdict(output: str):
+    """Verdict of the answer the model gave BEFORE the harness asked for a correction (None if none was asked)."""
+    marker = "asking the model to correct"
+    if marker not in output:
+        return None
+    return check_answer(_final_answer(output.split(marker)[0]), ZIP_PATH, CHECK_SCRIPT)["verdict"]
+
+
 def _final_answer(output: str) -> str:
     """Text after the last </think> block, i.e. the answer the user actually sees."""
     tail = output.rsplit("</think>", 1)[-1]
@@ -407,6 +415,7 @@ def assert_localized_ui_common_and_fix(output: str) -> None:
         "tool_calls": len(reads),
         "retrieved": bool(re.search(r"Auto-retrieved candidates[^\n]*ui/common\.py", output)),
         "retrieved_labels": re.findall(r"Auto-retrieved candidates for your question: ([^\n]*)", output),
+        "pre_repair_verdict": pre_repair_verdict(output),
         "repair_rounds": output.count("asking the model to correct"),
         "semantic_flags": len(re.findall(r"new undefined name|call changed", output)),
         "missing_block_repairs": output.count("No Change / Before / After blocks were found"),

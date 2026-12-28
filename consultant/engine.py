@@ -279,7 +279,8 @@ def _repair_message(problems):
         "and found problems:\n\n" + listing + "\n\n"
         "Send ONLY the corrected changes, in the same Change / Before / After format. Copy each Before block "
         "exactly as it appears in the file text already in this conversation, as whole lines, without line "
-        "numbers. Do not call tools and do not repeat your explanation.]"
+        "numbers. Write them as ordinary text with Markdown code fences, not inside <tool_call> tags. "
+        "Do not call tools and do not repeat your explanation.]"
     )
 
 

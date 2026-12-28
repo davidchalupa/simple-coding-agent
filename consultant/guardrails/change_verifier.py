@@ -28,7 +28,7 @@ def _body(m):
 
 
 def _extract_path(header):
-    lines = [l for l in header.splitlines()[-8:] if l.strip()]
+    lines = [l.replace("*", "") for l in header.splitlines()[-8:] if l.strip()]
     for line in reversed(lines):
         if re.match(r"^\W*(change|file)\b", line, re.I):
             found = _PATH.findall(line)
@@ -57,10 +57,45 @@ def _role(zone):
     return None
 
 
+_TOOL_TAGS = re.compile(r"</?tool_call>")
+_LANG_TAG = re.compile(r"^[\w+#.-]*$")
+
+
+def _normalize_answer(text):
+    """Repairs formatting slips small models make around code fences: <tool_call> tags around the answer,
+    a fence glued to the first code line, a closing fence glued to the last one. Code is never altered."""
+    text = _TOOL_TAGS.sub("\n", _THINK.sub("", text or ""))
+    out, inside = [], False
+    for line in text.split("\n"):
+        stripped = line.strip()
+        if not inside:
+            if stripped.startswith(T):
+                rest = line.lstrip()[len(T):]
+                if rest.rstrip().endswith(T) and rest.strip() != T:  # one-line block: <fence>code<fence>
+                    out += [T, rest.rstrip()[:-len(T)], T]
+                elif _LANG_TAG.match(rest.strip()):  # plain fence or language tag
+                    out.append(line)
+                    inside = True
+                else:  # fence glued to the first code line
+                    out += [T, rest]
+                    inside = True
+            else:
+                out.append(line)
+        elif stripped == T or (stripped.startswith(T) and not stripped[len(T):].strip()):
+            out.append(line)
+            inside = False
+        elif stripped.endswith(T):  # closing fence glued to the last code line
+            out += [line.rstrip()[:-len(T)], T]
+            inside = False
+        else:
+            out.append(line)
+    return "\n".join(out)
+
+
 def parse_change_blocks(text):
     """Pairs a fenced block labelled Before with the next fenced block labelled After.
     Other code blocks in the answer are ignored."""
-    text = _THINK.sub("", text)
+    text = _normalize_answer(text)
     blocks, pair_end, last_end, pending = [], 0, 0, None
     for m in _FENCED.finditer(text):
         role = _role(text[last_end:m.start()])

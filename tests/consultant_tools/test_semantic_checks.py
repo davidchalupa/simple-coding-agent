@@ -54,3 +54,40 @@ def test_missing_blocks_are_reported_only_when_required(tmp_path):
     assert lacks_change_blocks(prose) and not lacks_change_blocks("The cause is in common.py; nothing to change.")
     assert change_problems(prose, repo) == []
     assert len(change_problems(prose, repo, require_blocks=True)) == 1
+
+
+from consultant.guardrails.change_verifier import parse_change_blocks, T
+
+B, A = "def f(a):\n    return a", "def f(a):\n    return a + 1"
+EXPECT = [("ui/common.py", B, A)]
+
+
+def _blocks(text):
+    return [(b["path"], b["before"], b["after"]) for b in parse_change_blocks(text)]
+
+
+def _answer(header, before_open, before_close, after_open, after_close):
+    return (f"{header}\nReason: x\nBefore:\n{before_open}{B}{before_close}\nAfter:\n{after_open}{A}{after_close}\n")
+
+
+def test_plain_format_still_parses():
+    assert _blocks(_answer("Change 1: ui/common.py", T + "python\n", "\n" + T, T + "python\n", "\n" + T)) == EXPECT
+
+
+def test_answer_wrapped_in_tool_call_tags():
+    text = _answer('<tool_call>{"name": "Change 1: ui/common.py"}', T + "\n", "\n" + T, T + "\n", "\n" + T + "</tool_call>")
+    assert _blocks(text) == EXPECT
+
+
+def test_fences_glued_to_the_code():
+    assert _blocks(_answer("Change 1: ui/common.py", T, T, T, T)) == EXPECT
+
+
+def test_bold_header():
+    assert _blocks(_answer("**Change 1: ui/common.py**", T + "python\n", "\n" + T, T + "python\n", "\n" + T)) == EXPECT
+
+
+def test_inline_backticks_in_prose_are_left_alone():
+    text = ("Use `get_size()` instead.\n\nChange 1: a.py\nReason: x\nBefore:\n" + T + "\nx = 1\n" + T +
+            "\nAfter:\n" + T + "\nx = 2\n" + T + "\n")
+    assert _blocks(text) == [("a.py", "x = 1", "x = 2")]
