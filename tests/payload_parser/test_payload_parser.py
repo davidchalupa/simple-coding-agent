@@ -1,4 +1,5 @@
 import pytest
+import json
 
 from coding_agent.payload_parser import parse_robust_tool_call
 from coding_agent.payload_parser import extract_tool_call
@@ -345,3 +346,48 @@ def handle_json_decode_error(state, agent_flags, e):
 
     # The reconstructed source must be valid Python.
     compile(result["args"]["content"], "<test_append_file_raw_nl>", "exec")
+
+
+SNIPPETS = {
+    "escaped_apostrophes": r'''def show():
+    print('\nCurrent board (\'. = covered, \'F\' = flag):\n')
+''',
+    "apostrophe_in_comment": r'''def show():
+    # the user's turn
+    print('a\nb')
+''',
+    "double_quoted_escapes": r'''def show():
+    print("He said \"hi\"\n")
+''',
+    "docstring_and_regex": r'''def show():
+    """Don't panic. Uses 'c' or 'f'."""
+    return re.sub(r'\d+\n', '', text)
+''',
+    "windows_path": r'''PATH = 'C:\temp\new'
+''',
+}
+
+
+def _call(name, args):
+    payload = json.dumps({"name": name, "args": args})
+    return extract_tool_call(f"<tool_call>{payload}</tool_call>")
+
+
+@pytest.mark.parametrize("key", SNIPPETS)
+def test_write_file_round_trips_validly_encoded_content(key):
+    src = SNIPPETS[key]
+    assert _call("write_file", {"filepath": "a.py", "content": src})["args"]["content"] == src
+
+
+@pytest.mark.parametrize("key", SNIPPETS)
+def test_replace_lines_round_trips_validly_encoded_content(key):
+    src = SNIPPETS[key]
+    call = _call("replace_lines", {"filepath": "a.py", "start_line": 1, "end_line": 2, "content": src})
+    assert call["args"]["content"] == src
+
+
+@pytest.mark.parametrize("key", SNIPPETS)
+def test_patch_file_round_trips_validly_encoded_content(key):
+    src = SNIPPETS[key]
+    call = _call("patch_file", {"filepath": "a.py", "old_content": src, "new_content": src + "# x\n"})
+    assert call["args"]["old_content"] == src and call["args"]["new_content"] == src + "# x\n"

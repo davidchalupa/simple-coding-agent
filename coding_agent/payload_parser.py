@@ -136,6 +136,19 @@ class EscapeAndPayloadCodec:
         return raw
 
     @staticmethod
+    def decode_faithful(raw):
+        """Plain JSON decoding of a raw string value. Returns None when the value is not valid JSON, or when it
+        looks flattened (no real line breaks but several literal backslash-n sequences: the line breaks were
+        double-escaped), the two cases the repair heuristics exist for."""
+        try:
+            decoded = json.loads(f'"{raw}"', strict=False)
+        except json.JSONDecodeError:
+            return None
+        if "\n" not in decoded and decoded.count("\\n") >= 2:
+            return None
+        return decoded
+
+    @staticmethod
     def decode_inline_content(raw):
         """
         Decode a raw JSON string value for file content while handling model escape quirks.
@@ -145,6 +158,10 @@ class EscapeAndPayloadCodec:
         """
         if raw is None:
             return ""
+
+        faithful = EscapeAndPayloadCodec.decode_faithful(raw)
+        if faithful is not None:
+            return faithful
 
         out = []
         i = 0
