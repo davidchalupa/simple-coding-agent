@@ -190,21 +190,23 @@ def check_return_consistency(filepath, line_range=None):
                    if isinstance(n, ast.Return)
                    and not any(n in ast.walk(inner) for inner in ast.walk(node)
                                if isinstance(inner, (ast.FunctionDef, ast.AsyncFunctionDef)) and inner is not node)]
-        has_explicit_value = any(r.value is not None and not
-                                  (isinstance(r.value, ast.Constant) and r.value.value is None)
-                                  for r in returns)
-        has_bare_or_none = any(r.value is None or
-                                (isinstance(r.value, ast.Constant) and r.value.value is None)
-                                for r in returns)
+
+        has_explicit_value = any(
+            r.value is not None
+            and not (isinstance(r.value, ast.Constant) and r.value.value is None)
+            for r in returns
+        )
+        has_bare_return = any(r.value is None for r in returns)
         falls_through = _stmt_list_falls_through(node.body)
 
-        if has_explicit_value and (has_bare_or_none or falls_through):
-            reason = "a bare `return`/`return None`" if has_bare_or_none else "falling off the end of the function"
+        if has_explicit_value and (has_bare_return or falls_through):
+            reason = "a bare `return`" if has_bare_return else "falling off the end of the function"
             warnings.append(
                 f"Function '{node.name}' (line {node.lineno}) returns an explicit value on some "
                 f"paths but has another path that ends via {reason}, which implicitly returns None. "
                 f"If every path is meant to return the same type, add an explicit return on that path."
             )
+
     return warnings
 
 
