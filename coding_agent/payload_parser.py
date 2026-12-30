@@ -320,6 +320,8 @@ class ToolCallDecoders:
             elif not args.get("content") and raw_payload is not None:
                 args["content"] = raw_payload
 
+        raw_old = None
+        raw_new = None
         if name == "patch_file":
             raw_old = EscapeAndPayloadCodec.raw_string_arg(json_clean, "old_content")
             raw_new = EscapeAndPayloadCodec.raw_string_arg(json_clean, "new_content")
@@ -329,8 +331,8 @@ class ToolCallDecoders:
                 args["new_content"] = EscapeAndPayloadCodec.decode_string_field(raw_new)
 
         # Normalize over-escaped double quotes on patch fields or fallback-only content.
-        for key in ("old_content", "new_content"):
-            if key in args:
+        for key, raw_val in (("old_content", raw_old), ("new_content", raw_new)):
+            if key in args and raw_val is None:
                 args[key] = EscapeAndPayloadCodec.clean_over_escaped_quotes(args[key])
         if "content" in args and raw_content is None:
             args["content"] = EscapeAndPayloadCodec.clean_over_escaped_quotes(args["content"])
