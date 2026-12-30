@@ -16,19 +16,15 @@ def is_file_copy_request(user_input):
 def should_route_to_reasoner(prompt: str) -> tuple[bool, str]:
     """
     Balanced routing heuristic for the execution agent:
-    - Default: Stay on 7B-Coder for fast, precise generation.
-    - Route to 9B-Reasoner for fuzzy test creation or test diagnostics/debugging.
+- Default: Stay on 7B-Coder for fast, precise generation.
+- Route to 9B-Reasoner for fuzzy test creation, test diagnostics/debugging,
+  or symptom-based root-cause diagnosis.
     """
     prompt_lower = prompt.lower()
 
     # --- 1. DETECTORS & SIGNALS ---
 
     # A. Tracebacks, test failure logs, or stdout validation errors
-    # has_diagnostic_logs = bool(re.search(
-    #     r'(traceback \(most recent call last\)|file "[^"]+", line \d+|FAILED:|assertionerror|stack trace)',
-    #     prompt,
-    #     re.IGNORECASE
-    # ))
     has_diagnostic_logs = bool(
         re.search(
             r'(traceback \(most recent call last\)|file "[^"]+", line \d+|assertionerror|stack trace)',
@@ -36,7 +32,7 @@ def should_route_to_reasoner(prompt: str) -> tuple[bool, str]:
         )
     )
 
-    # B. Architectural / structural refactoring intent (using word boundaries to avoid matching 'architectural')
+    # B. Architectural / structural refactoring intent (restore regex word-boundary matching)
     architectural_keywords = [
         r"\brefactor\b",
         r"\brestructure\b",
@@ -45,10 +41,11 @@ def should_route_to_reasoner(prompt: str) -> tuple[bool, str]:
         r"\barchitecture\b",
         r"\bdecouple\b",
         r"\bstate machine\b",
-        r"\bdesign pattern\b"
+        r"\bdesign pattern\b",
     ]
-    # has_architecture_intent = any(bool(re.search(kw, prompt_lower)) for kw in architectural_keywords)
-    has_architecture_intent = any(kw in prompt_lower for kw in architectural_keywords)
+    has_architecture_intent = any(
+        re.search(kw, prompt_lower) for kw in architectural_keywords
+    )
 
     # C. Vague umbrella requests (Test 4 pattern)
     has_vague_umbrella_request = bool(re.search(
@@ -82,13 +79,29 @@ def should_route_to_reasoner(prompt: str) -> tuple[bool, str]:
         prompt_lower
     ))
 
+    # I. Symptom-based diagnosis / behavioral regression / root-cause requests
+    has_symptom_diagnosis_intent = bool(re.search(
+        r'('
+        r'\bdiagnose\b'
+        r'|\bfind the reason why\b'
+        r'|\broot cause\b'
+        r'|\b(stops?|stopped|ceases?|ceased) working\b'
+        r'|\b(does|do|did) not work\b'
+        r'|\bdoesn\'t work\b'
+        r')',
+        prompt_lower,
+    ))
+
     # Very narrow carve-out: explicit single-function extraction with a concrete placement target can stay on
     # Coder model unless logs or broader structural keywords are present.
-    is_bounded_function_extraction = (not has_diagnostic_logs and not any(term in prompt_lower
-        for term in (
-            "architect", "architecture", "decouple", "restructure", "redesign", "state machine", "design pattern",
+    is_bounded_function_extraction = (
+        not has_diagnostic_logs
+        and not any(
+            term in prompt_lower
+            for term in (
+                "architect", "architecture", "decouple", "restructure", "redesign", "state machine", "design pattern",
+            )
         )
-    )
         and bool(re.search(r"\b(extract|refactor)\b.*\b(into a|into its own)\s+(function|helper)\b", prompt_lower))
         and bool(re.search(r"\bline\s+\d+\b|\b(before|after)\s+[a-z_][a-z0-9_]*\(\)", prompt_lower))
     )
@@ -121,6 +134,10 @@ def should_route_to_reasoner(prompt: str) -> tuple[bool, str]:
     # Route to Reasoner for test running, debugging, and failure remediation prompts
     if has_debugging_intent:
         return True, "Reasoner Trigger: Test execution and debugging/remediation intent detected."
+
+    # Route to Reasoner for symptom diagnosis and root-cause investigation
+    if has_symptom_diagnosis_intent:
+        return True, "Reasoner Trigger: Symptom diagnosis or root-cause investigation detected."
 
     # --- 3. DEFAULT (Route to 7B-Coder) ---
     return False, "Default: High-density, compiler-friendly prompt or command execution; routing to 7B-Coder."
