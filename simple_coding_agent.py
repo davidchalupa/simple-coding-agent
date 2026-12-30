@@ -646,7 +646,9 @@ def main(state, execution_state):
 
                     # a retry after a failed edit/verification must not follow the exact path that just failed
                     retry_temperature = 0.5 if (agent_flags.awaiting_fix or agent_flags.consecutive_errors) else 0.1
-                    response_content, is_truncated, interrupted = stream_agent_response(llm, state.messages, context_window)
+                    response_content, is_truncated, interrupted = stream_agent_response(
+                        llm, state.messages, context_window, temperature=retry_temperature
+                    )
                     if interrupted:
                         break
 
