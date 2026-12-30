@@ -35,17 +35,20 @@ def check_import_resolution(filepath, session_cwd):
     session_cwd = os.path.abspath(session_cwd)
     stdlib_names = getattr(sys, "stdlib_module_names", set())
 
-    # Pragmatic allow-list for heavyweights commonly used in agent sandboxes
-    # to bypass the checks immediately.
     KNOWN_THIRDPARTY = {
         "PyQt5", "PyQt6", "PySide2", "PySide6", "requests", "numpy", "pandas",
         "pytest", "matplotlib", "scipy", "flask", "django", "fastapi", "sqlalchemy",
-        "boto3", "bs4", "pydantic", "yaml", "cv2", "PIL"
+        "boto3", "bs4", "pydantic", "yaml", "cv2", "PIL",
     }
 
-    suspicious_imports = []
+    def _module_exists_in_repo(module_name, base_path):
+        parts = module_name.split(".")
+        candidate_file = os.path.join(base_path, *parts) + ".py"
+        candidate_pkg_dir = os.path.join(base_path, *parts)
+        return os.path.isfile(candidate_file) or os.path.isdir(candidate_pkg_dir)
 
-    def is_resolvable(top_level):
+    def is_resolvable(module_name):
+        top_level = module_name.split(".")[0]
         if top_level in stdlib_names or top_level in KNOWN_THIRDPARTY:
             return True
 
@@ -55,71 +58,61 @@ def check_import_resolution(filepath, session_cwd):
         except (ImportError, ValueError, AttributeError):
             pass
 
-        # Check Local Workspace Resolution
-        for base_path in [search_dir, session_cwd]:
-            if os.path.isfile(os.path.join(base_path, f"{top_level}.py")):
-                return True
-            if os.path.isdir(os.path.join(base_path, top_level)) and \
-                    os.path.isfile(os.path.join(base_path, top_level, "__init__.py")):
-                return True
+        bases = [search_dir, session_cwd]
+        parent = os.path.dirname(search_dir)
+        if parent and parent not in bases:
+            bases.append(parent)
 
-        return False
+        return any(_module_exists_in_repo(module_name, base) for base in bases)
 
+    suspicious_imports = []
     for node in ast.walk(tree):
         modules_to_check = []
-
         if isinstance(node, ast.ImportFrom) and node.module:
+            if getattr(node, "level", 0) > 0:
+                continue
             modules_to_check.append((node.module, node.names))
         elif isinstance(node, ast.Import):
             for alias in node.names:
                 modules_to_check.append((alias.name, [alias]))
 
         for module_name, names_list in modules_to_check:
-            top_level = module_name.split(".")[0]
-
-            if not is_resolvable(top_level):
-                # Don't fail immediately! Mark it as suspicious so we can cross-reference it.
+            if not is_resolvable(module_name):
                 imported_symbols = [alias.asname or alias.name for alias in names_list]
                 suspicious_imports.append((module_name, imported_symbols))
 
     if not suspicious_imports:
         return []
 
-    # Gather all unresolved symbols (e.g., 'QApplication', 'my_custom_func')
-    all_unresolved_symbols = set()
-    for _, symbols in suspicious_imports:
-        all_unresolved_symbols.update(symbols)
-
-    # Cross-reference with the local workspace
-    locations = {}
-    if all_unresolved_symbols:
-        # Search the whole session_cwd so we can provide accurate hints across the codebase
-        locations = native_linter.find_symbol_definitions(session_cwd, all_unresolved_symbols)
+    all_unresolved_symbols = {
+        sym for _, symbols in suspicious_imports for sym in symbols
+    }
+    locations = native_linter.find_symbol_definitions(session_cwd, all_unresolved_symbols)
 
     errors = []
     for module_name, symbols in suspicious_imports:
+        expected_rel = os.path.normpath(module_name.replace(".", os.sep) + ".py")
         local_hints = {}
         for sym in symbols:
-            if sym in locations and locations[sym]:
-                local_hints[sym] = locations[sym]
+            paths = [
+                p for p in locations.get(sym, [])
+                if os.path.normpath(p) != expected_rel
+            ]
+            if paths:
+                local_hints[sym] = paths
 
-        # If we found ANY of the imported symbols elsewhere in the local repo,
-        # we know for a fact the agent hallucinated the local import path.
         if local_hints:
-            error_msg = [f"Unresolved import '{module_name}' — but the symbols exist elsewhere in your workspace."]
+            error_msg = [
+                f"Unresolved import '{module_name}' — but the symbols exist elsewhere in your workspace."
+            ]
             hints = []
             for sym, paths in local_hints.items():
-                module_names = [p.replace('.py', '').replace(os.sep, '.') for p in paths]
-                hints.append(f"  - '{sym}' is defined in: {', '.join(paths)} (import via `{module_names[0]}`)")
-
+                mod_names = [p.replace(".py", "").replace(os.sep, ".") for p in paths]
+                hints.append(
+                    f"  - '{sym}' is defined in: {', '.join(paths)} (import via `{mod_names[0]}`)"
+                )
             error_msg.append("[Workspace Hints - Do not guess, use these]:\n" + "\n".join(hints))
             errors.append("\n".join(error_msg))
-        else:
-            # The module is unresolvable AND its symbols do not exist in the repo.
-            # In a sandbox, this is almost certainly an uninstalled 3rd-party package.
-            # We safely suppress the static error here and let normal runtime execution
-            # (which handles standard ModuleNotFoundErrors) take over if it's truly broken.
-            pass
 
     return errors
 
