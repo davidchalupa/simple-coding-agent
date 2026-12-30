@@ -60,11 +60,11 @@ PROMPTS = {
         "if I switch to fullscreen mode by F11, it stops working. Find the reason why and fix it directly "
         "in the code with your edit tools. Make the smallest change that removes the root cause. "
     ),
-    "coder": (
-        "Fix this bug in the game code: clicking on a party member avatar selects that member in window "
-        "mode, but after switching to fullscreen mode with F11 the click does nothing. Edit the code "
-        "directly with your edit tools and keep the change minimal."
-    ),
+    # "coder": (
+    #     "Fix this bug in the game code: clicking on a party member avatar selects that member in window "
+    #     "mode, but after switching to fullscreen mode with F11 the click does nothing. Edit the code "
+    #     "directly with your edit tools and keep the change minimal."
+    # ),
 }
 
 

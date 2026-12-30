@@ -65,3 +65,55 @@ def check_context_guardrail(messages, llm, limit):
                 f"\n⚠️  [MEMORY WARNING]: Approaching context limit ({tokens}/{limit} tokens, {(tokens / limit) * 100:.1f}%).")
     except Exception:
         pass
+
+
+_SENT_SPLIT_RE = re.compile(r"(?<=[.!?])\s+|\n+")
+_NORM_WS_RE = re.compile(r"\s+")
+
+def _normalize_sentence(s: str) -> str:
+    s = _NORM_WS_RE.sub(" ", s.strip().lower())
+    return s.strip(" .!?:;-")
+
+def detect_reasoning_loop(text: str, *, max_sentences: int = 36, min_len: int = 12) -> str | None:
+    if not text or len(text) < 250:
+        return None
+
+    # Focus on an unclosed <think> block if present, otherwise trailing prose.
+    think_open = text.rfind("<think>")
+    think_close = text.rfind("</think>")
+    scope = text[think_open + 7:] if (think_open != -1 and think_close < think_open) else text[-4000:]
+
+    raw_sents = [_normalize_sentence(p) for p in _SENT_SPLIT_RE.split(scope)]
+    sents = [s for s in raw_sents if len(s) >= min_len][-max_sentences:]
+
+    if len(sents) >= 6:
+        # 1. Single-sentence spam
+        counts = {}
+        for s in sents:
+            counts[s] = counts.get(s, 0) + 1
+            if counts[s] >= 4:
+                return "single_sentence_loop"
+
+        # 2. Alternating / multi-sentence cycles (k = 2, 3, 4)
+        for k in (2, 3, 4):
+            if len(sents) < k * 2:
+                continue
+            grams = [tuple(sents[i:i + k]) for i in range(len(sents) - k + 1)]
+            streak = 1
+            for i in range(k, len(grams)):
+                if grams[i] == grams[i - k]:
+                    streak += 1
+                    if streak >= 2:  # e.g. A,B,A,B or A,B,C,A,B,C
+                        return f"{k}_sentence_cycle"
+                else:
+                    streak = 1
+
+    # 3. Punctuation-free run-on tail check
+    tail = scope[-1500:]
+    if len(tail) >= 900:
+        chunk_len = 80
+        chunks = [tail[i:i + chunk_len] for i in range(0, len(tail) - chunk_len + 1, chunk_len)]
+        if len(chunks) >= 6 and len(set(chunks)) <= max(2, len(chunks) // 3):
+            return "runon_tail_loop"
+
+    return None
