@@ -47,11 +47,18 @@ except subprocess.TimeoutExpired:
 '''
 
 PROMPTS = {
+    "reasoner_with_hint": (
+        "I need you to diagnose and find a solution for the following problem. In window mode of my game "
+        "I can switch between party members highlighted by clicking on the avatar and it works. However, "
+        "if I switch to fullscreen mode by F11, it stops working. Find the reason why and fix it directly "
+        "in the code with your edit tools. Make the smallest change that removes the root cause. "
+        "Hint: look at `ui/common.py`. There is a clue how to fix this."
+    ),
     "reasoner": (
         "I need you to diagnose and find a solution for the following problem. In window mode of my game "
         "I can switch between party members highlighted by clicking on the avatar and it works. However, "
         "if I switch to fullscreen mode by F11, it stops working. Find the reason why and fix it directly "
-        "in the code with your edit tools. Make the smallest change that removes the root cause."
+        "in the code with your edit tools. Make the smallest change that removes the root cause. "
     ),
     "coder": (
         "Fix this bug in the game code: clicking on a party member avatar selects that member in window "
