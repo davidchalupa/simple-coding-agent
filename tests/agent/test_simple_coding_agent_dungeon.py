@@ -52,44 +52,6 @@ except subprocess.TimeoutExpired:
     print("CHECK_ERROR: the check timed out")
 '''
 
-_BUG = (
-    "clicking on a party member avatar selects that member in window mode, but after switching to "
-    "fullscreen mode with F11 the click does nothing"
-)
-_REPRO = (
-    " A test that reproduces the problem is in `tests/test_portrait_click.py`. Run it with "
-    "`python tests/test_portrait_click.py` before you change anything and again after your fix; it prints "
-    "PASS or FAIL. If it still fails after your edit, keep investigating and fix the real cause. "
-    "Do not edit the test."
-)
-PROMPTS = {
-    "reasoner_with_hint": (
-        "I need you to diagnose and find a solution for the following problem. In window mode of my game "
-        "I can switch between party members highlighted by clicking on the avatar and it works. However, "
-        "if I switch to fullscreen mode by F11, it stops working. Find the reason why and fix it directly "
-        "in the code with your edit tools. Make the smallest change that removes the root cause. "
-        "Hint: look at `ui/common.py`. There is a clue how to fix this."
-    ),
-    "reasoner": (
-        "I need you to diagnose and find a solution for the following problem. In window mode of my game "
-        "I can switch between party members highlighted by clicking on the avatar and it works. However, "
-        "if I switch to fullscreen mode by F11, it stops working. Find the reason why and fix it directly "
-        "in the code with your edit tools. Make the smallest change that removes the root cause. "
-    ),
-    # "coder": (
-    #     "Fix this bug in the game code: clicking on a party member avatar selects that member in window "
-    #     "mode, but after switching to fullscreen mode with F11 the click does nothing. Edit the code "
-    #     "directly with your edit tools and keep the change minimal."
-    # ),
-}
-PROMPTS["reasoner_with_hint_and_test"] = PROMPTS["reasoner_with_hint"] + _REPRO
-PROMPTS["reasoner_with_test"] = PROMPTS["reasoner"] + _REPRO
-# PROMPTS["coder_with_test"] = PROMPTS["coder"] + _REPRO
-
-# Only cases with test probed here
-del PROMPTS['reasoner_with_hint']
-del PROMPTS['reasoner']
-
 
 def _detect_repo_prefix(zip_path: str) -> str:
     with zipfile.ZipFile(zip_path) as zf:
@@ -286,7 +248,7 @@ def test_visible_test_runs_as_the_agent_will_run_it(repo_prefix, tmp_path):
 
 # ---- the agent tests ---------------------------------------------------------------------------------------
 
-def make_validator(variant):
+def make_validator(variant=None):
     def validator(stdout: str) -> None:
         if re.search(r"^PASS:", stdout, re.M):
             verdict = "pass"
@@ -298,7 +260,7 @@ def make_validator(variant):
             "label": os.environ.get("EVAL_LABEL", "default") + ":agent",
             "ts": int(time.time()),
             "variant": variant,
-            "arm": "with_test" if variant.endswith("_with_test") else "without_test",
+            "arm": "with_test" if variant is None or variant.endswith("_with_test") else "without_test",
             "verdict": verdict,
             "tail": stdout.strip()[-700:],
         }
@@ -309,21 +271,24 @@ def make_validator(variant):
     return validator
 
 
-@pytest.mark.parametrize("variant", list(PROMPTS))
-def test_agent_fixes_fullscreen_portrait_click(variant, repo_prefix, monkeypatch):
-    with_test = variant.endswith("_with_test") or variant.endswith("_and_test")
+def test_agent_fixes_fullscreen_portrait_click_with_hint(repo_prefix, monkeypatch):
+    with_test = True
     check_py = _resolve_check_python(repo_prefix, use_temp_venv=with_test)
     monkeypatch.setenv("EVAL_CHECK_PYTHON", check_py)  # inherited by the agent's run_cmd
 
     input_queue = [
-        "Use the `read_file` tool to read `dungeon.py` in full. "
-        "CRITICAL: set `start_line: 1` and `max_lines: -1`.",
+        "Load `dungeon.py` into context.",
         "/send",
 
-        PROMPTS[variant],
-        "/send",
-
-        "Looks good, task complete.",
+        "I need you to diagnose and find a solution for the following problem. In window mode of my game "
+        "I can switch between party members highlighted by clicking on the avatar and it works. However, "
+        "if I switch to fullscreen mode by F11, it stops working. Find the reason why and fix it directly "
+        "in the code with your edit tools. Make the smallest change that removes the root cause. "
+        "Hint: look at `ui/common.py`. There is a clue how to fix this."
+        " A test that reproduces the problem is in `tests/test_portrait_click.py`. Run it with "
+        "`python tests/test_portrait_click.py` before you change anything and again after your fix; it prints "
+        "PASS or FAIL. If it still fails after your edit, keep investigating and fix the real cause. "
+        "Do not edit the test.",
         "/send",
 
         "/quit",
@@ -338,6 +303,42 @@ def test_agent_fixes_fullscreen_portrait_click(variant, repo_prefix, monkeypatch
         expected_file=None,
         run_script_file=f"{EVAL_DIR}/run_check.py",
         expected_keywords=[],
-        script_output_validator=make_validator(variant),
+        script_output_validator=make_validator(),
+        max_calls_limit=80 if with_test else 60,
+    )
+
+
+def test_agent_fixes_fullscreen_portrait_click_without_hint(repo_prefix, monkeypatch):
+    with_test = True
+    check_py = _resolve_check_python(repo_prefix, use_temp_venv=with_test)
+    monkeypatch.setenv("EVAL_CHECK_PYTHON", check_py)  # inherited by the agent's run_cmd
+
+    input_queue = [
+        "Load `dungeon.py` into context.",
+        "/send",
+
+        "I need you to diagnose and find a solution for the following problem. In window mode of my game "
+        "I can switch between party members highlighted by clicking on the avatar and it works. However, "
+        "if I switch to fullscreen mode by F11, it stops working. Find the reason why and fix it directly "
+        "in the code with your edit tools. Make the smallest change that removes the root cause. "
+        " A test that reproduces the problem is in `tests/test_portrait_click.py`. Run it with "
+        "`python tests/test_portrait_click.py` before you change anything and again after your fix; it prints "
+        "PASS or FAIL. If it still fails after your edit, keep investigating and fix the real cause. "
+        "Do not edit the test.",
+        "/send",
+
+        "/quit",
+    ]
+
+    run_automated_coding_task_test(
+        input_queue=input_queue,
+        setup_sandbox_hook=lambda sandbox_root: _prepare_sandbox(
+            sandbox_root, repo_prefix, with_visible_test=with_test
+        ),
+        repo_name=repo_prefix or None,
+        expected_file=None,
+        run_script_file=f"{EVAL_DIR}/run_check.py",
+        expected_keywords=[],
+        script_output_validator=make_validator(),
         max_calls_limit=80 if with_test else 60,
     )
