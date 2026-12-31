@@ -7,6 +7,38 @@ from model_registry import MODEL_REGISTRY
 import simple_coding_agent
 
 
+def pytest_configure(config):
+    """Register custom level markers."""
+    for name in ["baseline", "medium", "advanced"]:
+        config.addinivalue_line(
+            "markers", f"level({name}): Mark test difficulty level."
+        )
+
+
+
+def pytest_collection_modifyitems(config, items):
+    """Collect and order tests by difficulty marker."""
+    level_priority = {
+        "baseline": 10,
+        "medium": 25,
+        "advanced": 40,
+    }
+
+    def get_level(item):
+        marker = item.get_closest_marker("level")
+        if not marker:
+            return ("baseline", level_priority["baseline"])
+
+        level_name = marker.args[0] if marker.args else marker.kwargs.get("level")
+        if not isinstance(level_name, str):
+            return ("unknown", 50)
+
+        priority = level_priority.get(level_name, 50)
+        return (level_name, priority)
+
+    items.sort(key=lambda item: get_level(item)[1])
+
+
 def pytest_addoption(parser):
     parser.addoption(
         "--model",

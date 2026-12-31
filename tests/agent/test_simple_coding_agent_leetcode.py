@@ -1,6 +1,8 @@
+import pytest
 from tests.agent.test_utils.test_runner import run_automated_coding_task_test
 
 
+@pytest.mark.level("baseline")
 def test_agent_workflow_two_sum():
     input_queue = [
         # --- PHASE 1: Implementation ---
@@ -39,6 +41,7 @@ def test_agent_workflow_two_sum():
     )
 
 
+@pytest.mark.level("baseline")
 def test_agent_workflow_lcs():
     input_queue = [
         # --- PHASE 1: Implementation ---
@@ -85,6 +88,7 @@ def test_agent_workflow_lcs():
     )
 
 
+@pytest.mark.level("baseline")
 def test_agent_workflow_knapsack_01():
     input_queue = [
         # --- PHASE 1: Implementation ---
@@ -125,6 +129,7 @@ def test_agent_workflow_knapsack_01():
     )
 
 
+@pytest.mark.level("baseline")
 def test_agent_workflow_trap():
     input_queue = [
         # --- PHASE 1: Implementation ---

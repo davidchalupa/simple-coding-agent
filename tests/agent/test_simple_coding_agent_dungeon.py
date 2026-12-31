@@ -191,6 +191,7 @@ def _apply_known_fix(repo_dir):
 
 # ---- plumbing tests: no model, no agent runner -------------------------------------------------------------
 @pytest.mark.skip(reason="Skipped for efficiency")
+@pytest.mark.level("medium")
 def test_launcher_reports_fail_on_the_original_code(repo_prefix, tmp_path):
     repo = _extract_to_dir(repo_prefix, tmp_path, with_visible_test=False)
     out = _run_launcher(repo)
@@ -198,6 +199,7 @@ def test_launcher_reports_fail_on_the_original_code(repo_prefix, tmp_path):
 
 
 @pytest.mark.skip(reason="Skipped for efficiency")
+@pytest.mark.level("medium")
 def test_launcher_reports_pass_after_the_known_one_line_fix(repo_prefix, tmp_path):
     repo = _extract_to_dir(repo_prefix, tmp_path, with_visible_test=False)
     _apply_known_fix(repo)
@@ -206,6 +208,7 @@ def test_launcher_reports_pass_after_the_known_one_line_fix(repo_prefix, tmp_pat
 
 
 @pytest.mark.skip(reason="Skipped for efficiency")
+@pytest.mark.level("medium")
 def test_arm_isolation_differs_only_by_the_visible_test(repo_prefix, tmp_path):
     without_root = tmp_path / "without"
     with_root = tmp_path / "with"
@@ -226,6 +229,7 @@ def test_arm_isolation_differs_only_by_the_visible_test(repo_prefix, tmp_path):
 
 
 @pytest.mark.skip(reason="Skipped for efficiency")
+@pytest.mark.level("medium")
 def test_visible_test_runs_as_the_agent_will_run_it(repo_prefix, tmp_path):
     """Under the runner's own Python (which may lack pygame) the script must re-exec into the check venv."""
     repo = _extract_to_dir(repo_prefix, tmp_path, with_visible_test=True)
@@ -271,6 +275,7 @@ def make_validator(variant=None):
     return validator
 
 
+@pytest.mark.level("advanced")
 def test_agent_fixes_fullscreen_portrait_click_with_hint(repo_prefix, monkeypatch):
     with_test = True
     check_py = _resolve_check_python(repo_prefix, use_temp_venv=with_test)
@@ -308,6 +313,7 @@ def test_agent_fixes_fullscreen_portrait_click_with_hint(repo_prefix, monkeypatc
     )
 
 
+@pytest.mark.level("advanced")
 def test_agent_fixes_fullscreen_portrait_click_without_hint(repo_prefix, monkeypatch):
     with_test = True
     check_py = _resolve_check_python(repo_prefix, use_temp_venv=with_test)

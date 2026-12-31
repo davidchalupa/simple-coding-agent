@@ -104,6 +104,7 @@ def run_self_readme_and_capture(repo_name, mode_flag=None):
 
 
 @pytest.mark.skip(reason="Run only on-demand if benchmarking needed")
+@pytest.mark.level("baseline")
 def test_minesweeper_macro_benchmark():
     zip_target = "test_data/minesweeper-solve.zip"
     repo_name = "minesweeper-solve"
@@ -139,6 +140,7 @@ def test_minesweeper_macro_benchmark():
 
 
 @pytest.mark.skip(reason="Run only on-demand if benchmarking needed")
+@pytest.mark.level("baseline")
 def test_self_macro_benchmark():
     repo_name = "simple-coding-agent"
 

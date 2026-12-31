@@ -46,6 +46,7 @@ def check_benchmark_success_rates(stdout: str):
           + (f", parsed rates: {all_parsed}" if rates else ""))
 
 
+@pytest.mark.level("medium")
 def test_agent_minesweeper_stats_write_script_read_main_only_premade_minimal():
     """
     Works on minesweeper-solve-with-changes.zip that already has required changes in minesweeper.py.
@@ -115,6 +116,7 @@ def test_agent_minesweeper_stats_write_script_read_main_only_premade_minimal():
 
 
 @pytest.mark.skip(reason="Skipped for efficiency")
+@pytest.mark.level("medium")
 def test_agent_minesweeper_stats_write_script_read_main_only_premade_minimal_less_detailed():
     """
     Works on minesweeper-solve-with-changes.zip that already has required changes in minesweeper.py.
@@ -169,6 +171,7 @@ def test_agent_minesweeper_stats_write_script_read_main_only_premade_minimal_les
 
 
 @pytest.mark.skip(reason="Skipped for efficiency")
+@pytest.mark.level("medium")
 def test_agent_minesweeper_stats_write_script_read_main_only_premade_minimal_goal_oriented():
     """
     Works on minesweeper-solve-with-changes.zip that already has required changes in minesweeper.py.
@@ -221,6 +224,7 @@ def test_agent_minesweeper_stats_write_script_read_main_only_premade_minimal_goa
     )
 
 
+@pytest.mark.level("medium")
 def test_agent_minesweeper_stats_write_script_read_main_only_premade_no_explicit_imports():
     """
     Works on minesweeper-solve-with-changes.zip that already has required changes in minesweeper.py.

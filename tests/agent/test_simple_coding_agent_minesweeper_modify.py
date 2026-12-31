@@ -59,6 +59,7 @@ def _validate_run_game_loop(file_path: str) -> None:
         )
 
 
+@pytest.mark.level("advanced")
 def test_agent_minesweeper_modify_generate_only():
     target_file = "minesweeper-solve/minesweeper.py"
     zip_source = "test_data/minesweeper-solve.zip"
@@ -86,6 +87,7 @@ def test_agent_minesweeper_modify_generate_only():
     )
 
 
+@pytest.mark.level("advanced")
 def test_agent_minesweeper_modify_read_source_file_only():
     def check_no_regurgitation_and_tool_call(stdout: str):
         """
@@ -122,6 +124,7 @@ def test_agent_minesweeper_modify_read_source_file_only():
     )
 
 
+@pytest.mark.level("advanced")
 def test_agent_minesweeper_modify_only_with_read_symbol():
     target_file = "minesweeper-solve/minesweeper.py"
     zip_source = "test_data/minesweeper-solve.zip"
@@ -151,6 +154,7 @@ def test_agent_minesweeper_modify_only_with_read_symbol():
     )
 
 
+@pytest.mark.level("advanced")
 def test_agent_minesweeper_modify_only_without_read_symbol():
     target_file = "minesweeper-solve/minesweeper.py"
     zip_source = "test_data/minesweeper-solve.zip"
@@ -179,6 +183,7 @@ def test_agent_minesweeper_modify_only_without_read_symbol():
     )
 
 
+@pytest.mark.level("advanced")
 def test_agent_minesweeper_modify_with_read_symbol_tests_using_ai_and_random_action():
     target_file = "minesweeper-solve/minesweeper.py"
     zip_source = "test_data/minesweeper-solve.zip"
@@ -228,6 +233,7 @@ def test_agent_minesweeper_modify_with_read_symbol_tests_using_ai_and_random_act
 
 
 @pytest.mark.skip(reason="Skipped for efficiency")
+@pytest.mark.level("advanced")
 def test_agent_minesweeper_modify_very_detailed():
     target_file = "minesweeper-solve/minesweeper.py"
     zip_source = "test_data/minesweeper-solve.zip"
@@ -313,6 +319,7 @@ def test_agent_minesweeper_modify_very_detailed():
 
 
 @pytest.mark.skip(reason="Skipped for efficiency")
+@pytest.mark.level("advanced")
 def test_agent_minesweeper_modify_read_function_rewrite_replace_lines():
     target_file = "minesweeper-solve/minesweeper.py"
     zip_source = "test_data/minesweeper-solve.zip"
@@ -380,6 +387,7 @@ def test_agent_minesweeper_modify_read_function_rewrite_replace_lines():
 
 
 @pytest.mark.skip(reason="Skipped for efficiency")
+@pytest.mark.level("advanced")
 def test_agent_minesweeper_modify_read_full_get_start_end_lines_replace_directly():
     target_file = "minesweeper-solve/minesweeper.py"
     zip_source = "test_data/minesweeper-solve.zip"
@@ -452,6 +460,7 @@ def test_agent_minesweeper_modify_read_full_get_start_end_lines_replace_directly
 
 
 @pytest.mark.skip(reason="Skipped due to instability in some cases")
+@pytest.mark.level("advanced")
 def test_agent_minesweeper_modify_read_full_replace_directly_simple_tests_use_random_ai_action():
     target_file = "minesweeper-solve/minesweeper.py"
     zip_source = "test_data/minesweeper-solve.zip"
@@ -501,6 +510,7 @@ def test_agent_minesweeper_modify_read_full_replace_directly_simple_tests_use_ra
 
 
 @pytest.mark.skip(reason="Skipped due to instability in some cases")
+@pytest.mark.level("advanced")
 def test_agent_minesweeper_modify_read_full_replace_directly_simple_tests_use_ai_action_static_loss():
     target_file = "minesweeper-solve/minesweeper.py"
     zip_source = "test_data/minesweeper-solve.zip"

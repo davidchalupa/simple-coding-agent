@@ -56,6 +56,7 @@ def validate_invcalc_extended(extended_file_path):
     print("✅ SUCCESS: 'invcalc_extended.py' was successfully updated and differs from 'invcalc.py'.", flush=True)
 
 
+@pytest.mark.level("medium")
 def test_agent_modify_invcalc_append_bottom():
     target_file = "test_data/invcalc.py"
     output_file = "test_data/invcalc_extended.py"
@@ -97,6 +98,7 @@ def test_agent_modify_invcalc_append_bottom():
 
 
 @pytest.mark.skip(reason="Skipped for efficiency")
+@pytest.mark.level("medium")
 def test_agent_modify_invcalc_append_mid_file():
     target_file = "test_data/invcalc.py"
     output_file = "test_data/invcalc_extended.py"
@@ -140,6 +142,7 @@ def test_agent_modify_invcalc_append_mid_file():
     )
 
 
+@pytest.mark.level("medium")
 def test_agent_modify_invcalc_append_and_update():
     target_file = "test_data/invcalc.py"
     output_file = "test_data/invcalc_extended.py"
@@ -190,6 +193,7 @@ def test_agent_modify_invcalc_append_and_update():
 
 
 @pytest.mark.skip(reason="Skipped due to instability")
+@pytest.mark.level("medium")
 def test_agent_modify_invcalc_full_rewrite():
     target_file = "test_data/invcalc.py"
     output_file = "test_data/invcalc_extended.py"

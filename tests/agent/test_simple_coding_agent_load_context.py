@@ -19,6 +19,7 @@ def prepare_self_repo_sandbox(target_dir):
     shutil.copytree(PROJECT_ROOT, repo_dest, ignore=ignore_patterns)
 
 
+@pytest.mark.level("baseline")
 def test_agent_load_file_into_context():
     def check_tool_call(stdout: str):
         """
@@ -52,6 +53,7 @@ def test_agent_load_file_into_context():
     )
 
 
+@pytest.mark.level("baseline")
 def test_agent_load_file_into_context_twice():
     """
     Serves as a test reproducing the behavior for context hygiene utility prune_stale_reads whether

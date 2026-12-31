@@ -39,6 +39,7 @@ def validate_minesweeper_readme(file_path):
         print("⚠️ NOTICE: The word 'Minesweeper' wasn't in the README, check the prompt tuning.")
 
 
+@pytest.mark.level("baseline")
 def test_agent_readme_generation():
     """Tests the /readme macro by extracting a sample repo and running the agent on it."""
     zip_target = resolve_zip_path("test_data/minesweeper-solve.zip")
@@ -84,6 +85,7 @@ def validate_self_readme(file_path):
         pytest.fail(f"README is too shallow ({word_count} words).")
 
 
+@pytest.mark.level("baseline")
 def test_self_readme_generation():
     """Tests /readme against the current live state of the agent codebase."""
     input_queue = [

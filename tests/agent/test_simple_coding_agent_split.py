@@ -1,5 +1,6 @@
 import os
 import shutil
+import pytest
 
 from tests.agent.test_utils.test_runner import run_automated_coding_task_test, validate_all_python_files_importable
 
@@ -24,6 +25,7 @@ def setup_split_fixture(target_file, validation_test=None):
     return hook
 
 
+@pytest.mark.level("baseline")
 def test_agent_split_advisor_mode():
     target_file = "test_data/test_split/graph_drawing_explorer.py"
 
@@ -44,6 +46,7 @@ def test_agent_split_advisor_mode():
     )
 
 
+@pytest.mark.level("baseline")
 def test_agent_split_execute_mode():
     target_file = "test_data/test_split_execute/ecommerce_order_processor.py"
     validation_test = "test_data/test_split_execute/test_ecommerce_order_processor.py"
