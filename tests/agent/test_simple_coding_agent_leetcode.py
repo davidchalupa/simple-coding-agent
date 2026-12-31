@@ -59,13 +59,11 @@ def test_agent_workflow_lcs():
         "subsequences (e.g. is_subsequence('abc', 'xaxbxcx') must return True, even though 'abc' does not appear "
         "contiguously in 'xaxbxcx'). A correct implementation walks through `s` once, advancing a pointer into `sub` "
         "each time the current characters match. "
-        "Furthermore, to avoid miscalculating expected lengths, strictly use these 3 trivial constructions for your test cases: "
+        "Write exactly 3 test methods (do not add extra length variants or unroll cases) using these constructions: "
         "1. Identical strings (e.g., s1='abc', s2='abc', expected_length=3) "
         "2. Empty string (e.g., s1='abc', s2='', expected_length=0) "
         "3. Strict subset (e.g., s1='abc', s2='xaxbxcx', expected_length=3). "
-        "For each, assert: 1. `is_subsequence(result, s1)`, 2. `is_subsequence(result, s2)`, and 3. `len(result) == expected_length`.",
-        "CRITICAL CONSTRAINT FOR TESTS: Do not write test cases that violate the problem's base preconditions. "
-        "For example, do not test arrays with fewer than 2 elements for Two Sum, since a pair cannot be formed."
+        "For each, assert: 1. `is_subsequence(result, s1)`, 2. `is_subsequence(result, s2)`, and 3. `len(result) == expected_length`."
         "/send",
 
         # --- PHASE 2.5: Hardened Verification & Loop-Breaking ---
